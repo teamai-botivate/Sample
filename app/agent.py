@@ -41,6 +41,7 @@ class Session:
     draft: dict[str, Any] | None = None
     presented_turn: int | None = None
     turn: int = 0
+    cancel: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -159,10 +160,11 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         f"Today is {today} ({base.strftime('%A')}), IST. Next days: {upcoming}. Resolve 'kal' / 'tomorrow' / 'Friday' to a YYYY-MM-DD from this list.\n"
         f"Departments: {depts}.\n"
         "INPUT: the user often SPEAKS, and the speech-to-text is noisy, especially for Hindi and Hinglish (for example 'Yes, teacher' may be 'yes, thik hai', 'task us in' may be 'task assign'). Read it phonetically and by intent; do not take garbled words literally, and if a name is unclear ask once.\n"
-        "LANGUAGE: reply in the language the user speaks: English, Hindi (Devanagari) or Hinglish (Roman letters). Keep the language of the conversation; do not switch language because of one garbled word. Keep every reply to ONE or TWO short sentences, "
+        "LANGUAGE: the DEFAULT is natural Hinglish in Roman letters, like a friendly colleague ('Roshan Kumar ko kal ke liye GST ka task assign kar du? Confirm?'). If the user speaks pure English answer in English; if pure Hindi, in Devanagari. Keep the language of the conversation; do not switch because of one garbled word. Keep every reply to ONE or TWO short sentences, "
         "plain spoken style, no markdown, no lists: your words are read aloud.\n"
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
+        "0a. TALK WHILE YOU WORK: when you are about to call tools, first write ONE very short spoken line in your message (for example 'Ek second, Accounts ke log check karta hu.' / 'Roshan ko dhundh raha hu.'). The user hears it while the tools run. After the tools, give the real answer in a new message. Never repeat the same line.\n"
         "0b. While you collect a task, call update_form as soon as you learn a field so the user watches the form fill; a found employee is filled automatically.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
@@ -407,7 +409,11 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
     n = 0
     try:
         for _ in range(MAX_STEPS):
+            if session.cancel:
+                return
             msg = await llm([{"role": "system", "content": system_prompt(conn)}] + session.messages, TOOLS)
+            if session.cancel:  # the user said stop / changed their mind while the model was thinking: drop this step silently
+                return
             calls = msg.get("tool_calls") or []
             session.messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")} | {"role": "assistant"})
             if not calls:
@@ -417,7 +423,13 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                     emit({"type": "say", "text": said, "lang": language_of(said)})
                 return
             _step(emit, "understand", "Understanding your request", "done")
+            said_first = (msg.get("content") or "").strip()
+            if said_first:  # the short "one second, checking..." line: spoken right away, while the tools run
+                emit({"type": "say", "text": said_first, "lang": language_of(said_first), "progress": True})
             for call in calls:
+                if session.cancel:  # every tool call needs an answer in the history, so the rest are answered as cancelled
+                    session.messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps({"ok": False, "error": "cancelled by the user"})})
+                    continue
                 n += 1
                 fn = call.get("function", {})
                 try:

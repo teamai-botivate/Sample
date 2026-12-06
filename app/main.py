@@ -140,13 +140,19 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
     text = str(body.get("text") or "")
     queue: asyncio.Queue = asyncio.Queue()
 
+    ended = {"v": False}
+
     async def worker() -> None:
+        if session.lock.locked():
+            session.cancel = True  # the user spoke again while the agent was still working: the old turn stops at its next step
         async with session.lock:
+            session.cancel = False
             try:
                 await agent.run_turn(_conn, session, text, queue.put_nowait, _llm_override["llm"])
             except Exception:  # never leave the screen hanging
                 queue.put_nowait({"type": "error", "kind": "other", "message": "Something went wrong. Please try again."})
             finally:
+                ended["v"] = True
                 queue.put_nowait({"type": "done"})
 
     task = asyncio.create_task(worker())
@@ -159,6 +165,8 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
                 if ev.get("type") == "done":
                     break
         finally:
+            if not ended["v"]:
+                session.cancel = True  # the screen went away (or the user cut in): stop at the next step
             if not task.done():
                 await task
 
@@ -175,6 +183,20 @@ async def agent_confirm(session: agent.Session = Depends(session_for)) -> dict[s
         session.messages.append({"role": "user", "content": "[The user pressed Confirm. The task was created.]"})
         session.messages.append({"role": "assistant", "content": "Done, the task is created."})
         return res
+
+
+@app.post("/api/agent/stop")
+async def agent_stop(request: Request, session: agent.Session = Depends(session_for)) -> dict[str, bool]:
+    """'Stop' / 'ruk' / 'cancel': the running work stops at its next step; with cancel_draft the prepared task is dropped too."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    session.cancel = True
+    if body.get("cancel_draft"):
+        session.draft = None
+        session.presented_turn = None
+    return {"ok": True}
 
 
 @app.post("/api/agent/cancel")

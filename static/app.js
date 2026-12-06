@@ -78,10 +78,10 @@
 
   // the agent fills the real form, field by field, so the user watches it happen
   let fillQueue = Promise.resolve();
-  const queueFill = (f, partial) => (fillQueue = fillQueue.then(() => animateFill(f, partial)).catch(() => {}));
-  async function animateFill(f, partial) {
+  const queueFill = (f, partial) => { const ep = fillEpoch; return (fillQueue = fillQueue.then(() => (ep === fillEpoch ? animateFill(f, partial, ep) : 0)).catch(() => {})); };
+  async function animateFill(f, partial, ep) {
     openPage("assign");
-    const set = async (el, v) => { el.value = v; el.classList.add("filled"); el.scrollIntoView({ block: "nearest", behavior: "smooth" }); await wait(380); };
+    const set = async (el, v) => { if (ep !== fillEpoch) throw new Error("stale"); el.value = v; el.classList.add("filled"); el.scrollIntoView({ block: "nearest", behavior: "smooth" }); await wait(380); };
     if (!partial) { clearForm(); document.querySelectorAll(".filled").forEach((n) => n.classList.remove("filled")); }
     if (f.department_id != null) { F("department").value = f.department_id; fillPeople(f.employee_id); F("department").classList.add("filled"); await wait(300); }
     if (f.employee_id != null) await set(F("employee"), f.employee_id);
@@ -113,11 +113,11 @@
 
   function setOrb(mode, label) {
     $("orb").className = "orb big " + (mode === "idle" ? "" : mode);
-    $("agentState").textContent = label || { idle: "Ready", listening: "Listening… speak now", speaking: "Speaking… tap to interrupt", thinking: "Working on it…" }[mode];
+    $("agentState").textContent = label || { idle: "Ready", listening: "Listening… speak now", speaking: "Speaking… bolo ya tap karo", thinking: "Working on it…" }[mode];
   }
-  const mode = () => (busy ? "thinking" : speaking ? "speaking" : live ? "listening" : "idle");
+  const mode = () => (speaking ? "speaking" : busy ? "thinking" : live ? "listening" : "idle");
   const refreshOrb = () => setOrb(mode());
-  $("orb").addEventListener("click", () => { if (speaking) interrupt(); });
+  $("orb").addEventListener("click", () => { if (busy) stopWork(false, "Stop"); else if (speaking) interrupt(); });
 
   const ICON = { active: "◌", done: "✓", warn: "!", error: "✕" };
   function renderStep(ev) {
@@ -148,67 +148,95 @@
     await loadRecent(); flashRow(t.code); if (!$("page-tasks").classList.contains("hidden")) loadTasks();
   }
 
+  // ── what the user said: a stop/cancel command acts at once, anything else goes to the agent (and cuts in if it is still working) ──
+  const CANCEL_RE = /(cancel|rehne do|rahne do|chhod do|chod do|chhodo|mat karo|nahi chahiye|forget it|never mind|रहने दो|छोड़ दो|कैंसिल|मत करो)/;
+  const STOP_RE = /^(stop|ruk|ruko|rukiye|ruk jao|ruk ja|band karo|band kar do|bas|bas karo|bas kar|wait|hold on|ek minute|ek second|thehro|रुको|रुक|बंद करो|बस|ठहरो)( |$)/;
+  function handleUtterance(raw) {
+    const text = (raw || "").trim();
+    if (!text) return;
+    const w = words(text).join(" "), n = words(text).length;
+    if (n <= 6 && CANCEL_RE.test(w)) return stopWork(true, text);
+    if (n <= 5 && STOP_RE.test(w)) return stopWork(false, text);
+    return send(text);
+  }
+  async function stopWork(cancelDraft, text) {
+    bubble("user", text); $("agentText").value = "";
+    interrupt(); fillEpoch++; curTurn++; curAbort?.abort(); busy = false;
+    api("/api/agent/stop", { method: "POST", body: JSON.stringify({ cancel_draft: cancelDraft }) }).catch(() => {});
+    if (cancelDraft) { $("approval").classList.add("hidden"); document.querySelectorAll(".filled").forEach((x) => x.classList.remove("filled")); clearForm(); }
+    const ack = cancelDraft ? "Theek hai, cancel kar diya. Aur kuch?" : "Theek hai, ruk gaya. Bolo, kya karna hai?";
+    bubble("ai", ack); refreshOrb();
+    if (live) say(ack);
+  }
+
+  let curTurn = 0, curAbort = null, fillEpoch = 0;
   async function send(text) {
     text = (text || "").trim();
-    if (!text || busy) return;
+    if (!text) return;
+    if (busy) { curAbort?.abort(); interrupt(); fillEpoch++; } // you cut in while it was working: the old work stops, the new request starts
+    const my = ++curTurn;
+    curAbort = new AbortController();
     busy = true; refreshOrb(); setChips([]);
     bubble("user", text); $("agentText").value = ""; $("steps").innerHTML = "";
     const fills = [];
-    let spoken = [];
+    const stale = () => my !== curTurn;
     try {
-      const r = await api("/api/agent/message", { method: "POST", body: JSON.stringify({ text }) });
+      const r = await api("/api/agent/message", { method: "POST", body: JSON.stringify({ text }), signal: curAbort.signal });
       if (!r.ok) { const j = await r.json().catch(() => ({})); bubble("err", j.detail || "The agent could not answer."); return; }
       const reader = r.body.getReader(), dec = new TextDecoder();
       let buf = "";
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done || stale()) break;
         buf += dec.decode(value, { stream: true });
         let i;
         while ((i = buf.indexOf("\n\n")) >= 0) {
           const line = buf.slice(0, i).replace(/^data: /, ""); buf = buf.slice(i + 2);
-          if (!line) continue;
+          if (!line || stale()) continue;
           const ev = JSON.parse(line);
           if (ev.type === "step") renderStep(ev);
           else if (ev.type === "page") openPage(ev.page, ev);
           else if (ev.type === "choices") setChips(ev.options);
           else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
-          else if (ev.type === "approval") await Promise.all(fills), renderApproval(ev.card);
-          else if (ev.type === "say") { bubble("ai", ev.text); spoken.push(ev.text); }
-          else if (ev.type === "created") await Promise.all(fills), onCreated(ev.task);
+          else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.card); }
+          else if (ev.type === "say") { bubble("ai", ev.text); if (live) say(ev.text); } // spoken right away, even while the tools still run
+          else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task); }
           else if (ev.type === "cancelled") $("approval").classList.add("hidden");
           else if (ev.type === "error") bubble("err", ev.message);
         }
       }
       await Promise.all(fills);
-    } catch (e) { bubble("err", "Connection problem. Please try again."); }
-    finally { busy = false; refreshOrb(); }
-    if (queued) { const q = queued; queued = ""; return send(q); } // you spoke while it worked: answer that now, skip the old reply
-    if (live && spoken.length) await speak(spoken.join(" "));
-    if (queued) { const q = queued; queued = ""; send(q); }
+    } catch (e) { if (e.name !== "AbortError" && !stale()) bubble("err", "Connection problem. Please try again."); }
+    finally { if (!stale()) { busy = false; refreshOrb(); } }
   }
-  $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); send($("agentText").value); });
+  $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); handleUtterance($("agentText").value); });
 
-  // ── speaking (OpenAI voice per sentence, in parallel; browser voice as fallback) ──
-  let audio = null, speakToken = 0;
-  async function speak(text) {
-    const token = ++speakToken;
-    speaking = true; lastSpoken = text; refreshOrb();
-    // ONE clip for the whole reply: the voice stays the same inside it (separate clips per sentence changed the pitch)
-    let blob = null;
-    for (let n = 0; n < 3 && !blob && token === speakToken; n++) {
-      try { const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text }) }); if (r.ok) blob = await r.blob(); } catch {}
-      if (!blob) await wait(400 * (n + 1));
-    }
-    if (token === speakToken) await (blob ? playBlob(blob) : browserSpeak(text));
-    if (token === speakToken) { speaking = false; spokeAt = Date.now(); refreshOrb(); }
+  // ── speaking: every line is queued in order, its audio starts downloading at once; the agent can talk while it works ──
+  let audio = null, audioDone = null, speakEpoch = 0, speechPending = 0, speechChain = Promise.resolve();
+  function fetchClip(text) {
+    return (async () => {
+      for (let n = 0; n < 3; n++) {
+        try { const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text }) }); if (r.ok) return await r.blob(); } catch {}
+        await wait(400 * (n + 1));
+      }
+      return null;
+    })();
   }
-  function playBlob(blob) { return new Promise((res) => { audio = new Audio(URL.createObjectURL(blob)); audio.onended = audio.onerror = res; audio.play().catch(res); }); }
+  function say(text) {
+    const ep = speakEpoch;
+    speechPending++; speaking = true; lastSpoken = (lastSpoken + " " + text).slice(-600); refreshOrb();
+    const clip = fetchClip(text);
+    speechChain = speechChain
+      .then(async () => { const blob = await clip; if (ep !== speakEpoch) return; await (blob ? playBlob(blob) : browserSpeak(text)); })
+      .catch(() => {})
+      .finally(() => { speechPending--; if (!speechPending) { speaking = false; spokeAt = Date.now(); refreshOrb(); } });
+  }
+  function playBlob(blob) { return new Promise((res) => { audioDone = res; audio = new Audio(URL.createObjectURL(blob)); audio.onended = audio.onerror = res; audio.play().catch(res); }); }
   function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
-  function interrupt() { speakToken++; speaking = false; spokeAt = Date.now(); audio?.pause(); window.speechSynthesis?.cancel(); refreshOrb(); }
+  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); window.speechSynthesis?.cancel(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
-  let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null, queued = "";
+  let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
   let lastSpoken = "", spokeAt = 0;
   const words = (t) => (t || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
   function isEcho(t) {
@@ -237,7 +265,7 @@
         if (!d.end_of_turn || !d.turn_is_formatted) return;
         pending = (pending + " " + d.transcript).trim();
         clearTimeout(timer);
-        timer = setTimeout(() => { const t = pending; pending = ""; if (!t) return; if (busy) queued = (queued + " " + t).trim(); else send(t); }, 900);
+        timer = setTimeout(() => { const t = pending; pending = ""; if (!t) return; handleUtterance(t); }, 900);
       };
       ws.onclose = () => { if (live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("Could not open the listening connection")); });
@@ -248,7 +276,7 @@
       live = true; $("liveBtn").classList.add("on"); $("liveBtn").textContent = "■ Stop";
       $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";
       refreshOrb();
-      if (hello) speak(hello);
+      if (hello) say(hello);
     } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
   }
   function stopLive() {

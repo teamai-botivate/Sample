@@ -62,6 +62,38 @@ class Directory(unittest.TestCase):
         fills = [e for e in ev if e["type"] == "fill"]
         self.assertTrue(all(f["partial"] for f in fills)); self.assertEqual(fills[0]["fields"]["employee_id"], 2)
 
+class Stop(unittest.TestCase):
+    def test_stop_during_work_runs_no_tools_and_keeps_history_valid(self):
+        c = db.connect(":memory:"); db.seed(c); s = agent.Session("z"); ev = []
+        async def llm(messages, tool_defs):
+            s.cancel = True  # the user said "ruk" while the model was thinking
+            return {"role": "assistant", "content": "x", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "find_employee", "arguments": "{\"name\": \"Roshan\"}"}}]}
+        asyncio.run(agent.run_turn(c, s, "Roshan ko task do", ev.append, llm))
+        self.assertNotIn("step", [e["type"] for e in ev if e.get("label") == "Finding the employee"])
+        self.assertEqual([m["role"] for m in s.messages], ["user"])  # no dangling tool call left in the history
+    def test_cancel_between_tool_calls_answers_the_rest_as_cancelled(self):
+        c = db.connect(":memory:"); db.seed(c); s = agent.Session("y"); ev = []
+        calls = {"n": 0}
+        async def llm(messages, tool_defs):
+            calls["n"] += 1
+            return {"role": "assistant", "content": "ek second", "tool_calls": [
+                {"id": "a", "type": "function", "function": {"name": "find_employee", "arguments": "{\"name\": \"Roshan Kumar\"}"}},
+                {"id": "b", "type": "function", "function": {"name": "list_tasks", "arguments": "{}"}}]}
+        orig = agent.execute_tool
+        def spy(conn, session, name, args, emit, n):
+            r = orig(conn, session, name, args, emit, n); session.cancel = True; return r
+        agent.execute_tool = spy
+        try:
+            asyncio.run(agent.run_turn(c, s, "x", ev.append, llm))
+        finally:
+            agent.execute_tool = orig
+        tool_msgs = [m for m in s.messages if m["role"] == "tool"]
+        self.assertEqual(len(tool_msgs), 2); self.assertIn("cancelled", tool_msgs[1]["content"]); self.assertEqual(calls["n"], 1)
+        self.assertIn("progress", [k for e in ev if e["type"] == "say" for k in e])
+    def test_stop_endpoint(self):
+        cl = TestClient(main.app)
+        self.assertEqual(cl.post("/api/agent/stop", json={"cancel_draft": True}, headers={"X-Session": "q"}).status_code, 200)
+
 class Agent(unittest.TestCase):
     def setUp(self):
         self.c = db.connect(":memory:"); db.seed(self.c); self.s = agent.Session("s"); self.ev = []
