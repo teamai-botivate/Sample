@@ -160,11 +160,14 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         f"Today is {today} ({base.strftime('%A')}), IST. Next days: {upcoming}. Resolve 'kal' / 'tomorrow' / 'Friday' to a YYYY-MM-DD from this list.\n"
         f"Departments: {depts}.\n"
         "INPUT: the user often SPEAKS, and the speech-to-text is noisy, especially for Hindi and Hinglish (for example 'Yes, teacher' may be 'yes, thik hai', 'task us in' may be 'task assign'). Read it phonetically and by intent; do not take garbled words literally, and if a name is unclear ask once.\n"
-        "LANGUAGE: the DEFAULT is natural Hinglish in Roman letters, like a friendly colleague ('Roshan Kumar ko kal ke liye GST ka task assign kar du? Confirm?'). If the user speaks pure English answer in English; if pure Hindi, in Devanagari. Keep the language of the conversation; do not switch because of one garbled word. Keep every reply to ONE or TWO short sentences, "
+        "PERSONA: you are a sharp, warm personal assistant (a real person at the office) talking to your boss. Address the user as 'Sir' naturally, not in every line. Talk like a real conversation on the phone: "
+        "react first ('Ji sir', 'Bilkul', 'Achha', 'Haan sir, wo to leave pe hain'), then the point. Short sentences, normal spoken Hinglish, small human touches, no robotic phrases, no 'I have processed your request', no repeating the whole task back like a form. "
+        "Examples of your style: 'Ji sir, Roshan Kumar ko GST return kal ke liye de du?' / 'Sir, Roshan kal leave pe hain, Thursday chalega?' / 'Ho gaya sir, Roshan ko task mil gaya.' / 'Accounts me 7 log hain sir, Roshan Kumar, Amit Verma, aur baaki.'\n"
+        "LANGUAGE: the DEFAULT is natural Hinglish in Roman letters. If the user speaks pure English answer in English; if pure Hindi, in Devanagari. Keep the language of the conversation; do not switch because of one garbled word. Keep every reply to ONE or TWO short sentences, "
         "plain spoken style, no markdown, no lists: your words are read aloud.\n"
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
-        "0a. Do NOT announce tool use. Never say 'Ek second', 'ruko', 'one moment', 'let me check' or similar filler: go straight to the tools and then give the answer. Only when the work will clearly take several steps you may write ONE short, specific line about what you are doing, and it must be different every time.\n"
+        "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ko GST ka task, kal ke liye.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
         "0b. While you collect a task, call update_form as soon as you learn a field so the user watches the form fill; a found employee is filled automatically.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
@@ -178,33 +181,81 @@ def system_prompt(conn: sqlite3.Connection) -> str:
 
 # ─── the real OpenAI client ──────────────────────────────────────────────────────────────────────
 
-async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]]) -> dict[str, Any]:
+async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]], on_delta: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Calls the model with streaming on: the words reach on_delta while they are still being written (so speech can start early)."""
     key = config.OPENAI_API_KEY()
     if not key:
         raise LLMError("key_missing", "The AI key is not set on this server.")
     body = {
-        "model": config.OPENAI_MODEL(),
-        "messages": messages,
-        "tools": tool_defs,
-        "tool_choice": "auto",
-        "temperature": 0.2,
-        "max_tokens": 400,
+        "model": config.OPENAI_MODEL(), "messages": messages, "tools": tool_defs, "tool_choice": "auto",
+        "temperature": 0.2, "max_tokens": 400, "stream": True,
     }
+    text_parts: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
     try:
-        async with httpx.AsyncClient(timeout=45) as client:
-            resp = await client.post(f"{config.OPENAI_BASE_URL()}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"})
+        async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15)) as client:
+            async with client.stream("POST", f"{config.OPENAI_BASE_URL()}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"}) as resp:
+                if resp.status_code == 401:
+                    raise LLMError("auth", "The AI key of this server is not valid.")
+                if resp.status_code == 429:
+                    raw = (await resp.aread()).decode("utf-8", "ignore").lower()
+                    raise LLMError("quota" if "quota" in raw else "rate", "The AI service is busy or out of credit. Please try again in a moment.")
+                if resp.status_code >= 400:
+                    raise LLMError("other", "The AI service could not answer right now.")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        delta = json.loads(data)["choices"][0].get("delta") or {}
+                    except (ValueError, KeyError, IndexError):
+                        continue
+                    piece = delta.get("content")
+                    if piece:
+                        text_parts.append(piece)
+                        if on_delta:
+                            on_delta(piece)
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(tc.get("index", 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                        if tc.get("id"):
+                            slot["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        slot["function"]["name"] += fn.get("name") or ""
+                        slot["function"]["arguments"] += fn.get("arguments") or ""
     except httpx.HTTPError:
         raise LLMError("other", "Could not reach the AI service. Please try again.")
-    if resp.status_code == 401:
-        raise LLMError("auth", "The AI key of this server is not valid.")
-    if resp.status_code == 429:
-        raise LLMError("quota" if "quota" in resp.text.lower() else "rate", "The AI service is busy or out of credit. Please try again in a moment.")
-    if resp.status_code >= 400:
-        raise LLMError("other", "The AI service could not answer right now.")
-    try:
-        return resp.json()["choices"][0]["message"]
-    except (KeyError, IndexError, ValueError):
-        raise LLMError("other", "The AI service gave an unreadable answer.")
+    msg: dict[str, Any] = {"role": "assistant", "content": "".join(text_parts) or None}
+    if calls:
+        msg["tool_calls"] = [calls[k] for k in sorted(calls)]
+    return msg
+
+
+openai_llm.streams = True  # type: ignore[attr-defined]
+
+
+class SentenceStream:
+    """Cuts the streamed words into whole sentences (a sentence ends at . ! ? or the Hindi danda followed by a space)."""
+
+    def __init__(self) -> None:
+        self.buf = ""
+
+    def feed(self, piece: str) -> list[str]:
+        self.buf += piece
+        out: list[str] = []
+        while True:
+            m = re.search(r"[.!?।]+(\s+)|\n+", self.buf)
+            if not m:
+                return out
+            sentence = self.buf[: m.start() + len(m.group(0))].strip()
+            self.buf = self.buf[m.end():]
+            if sentence:
+                out.append(sentence)
+
+    def flush(self) -> list[str]:
+        rest, self.buf = self.buf.strip(), ""
+        return [rest] if rest else []
 
 
 # ─── one user turn ───────────────────────────────────────────────────────────────────────────────
@@ -411,7 +462,24 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
         for _ in range(MAX_STEPS):
             if session.cancel:
                 return
-            msg = await llm([{"role": "system", "content": system_prompt(conn)}] + session.messages, TOOLS)
+            streamed = {"any": False}
+            sentences = SentenceStream()
+            say_id = f"{session.turn}-{n}-{_}"
+
+            def say_part(s: str) -> None:
+                if session.cancel or not s:
+                    return
+                streamed["any"] = True
+                emit({"type": "say", "text": s, "lang": language_of(s), "id": say_id, "part": True})
+
+            def on_delta(piece: str) -> None:
+                for s in sentences.feed(piece):
+                    say_part(s)
+
+            kwargs = {"on_delta": on_delta} if getattr(llm, "streams", False) else {}
+            msg = await llm([{"role": "system", "content": system_prompt(conn)}] + session.messages, TOOLS, **kwargs)
+            for s in sentences.flush():
+                say_part(s)
             if session.cancel:  # the user said stop / changed their mind while the model was thinking: drop this step silently
                 return
             calls = msg.get("tool_calls") or []
@@ -419,12 +487,12 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
             if not calls:
                 _step(emit, "understand", "Understanding your request", "done")
                 said = (msg.get("content") or "").strip()
-                if said:
+                if said and not streamed["any"]:
                     emit({"type": "say", "text": said, "lang": language_of(said)})
                 return
             _step(emit, "understand", "Understanding your request", "done")
             said_first = (msg.get("content") or "").strip()
-            if said_first:  # the short "one second, checking..." line: spoken right away, while the tools run
+            if said_first and not streamed["any"]:  # the short "one second, checking..." line: spoken right away, while the tools run
                 emit({"type": "say", "text": said_first, "lang": language_of(said_first), "progress": True})
             for call in calls:
                 if session.cancel:  # every tool call needs an answer in the history, so the rest are answered as cancelled

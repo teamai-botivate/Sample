@@ -209,3 +209,15 @@ html,body{max-width:100%;overflow-x:hidden}
   .agent .approval{max-height:22dvh}
   .agent .chat{min-height:84px}
 }
+
+/* a big orb: it is the face of the agent */
+.agent-head .orb.big{width:92px;height:92px;margin:-6px 4px -6px 0}
+.agent-head{padding:10px 14px}
+@media(max-width:900px){.agent-head .orb.big{width:76px;height:76px;margin:-4px 2px -4px 0}.agent-head{padding:6px 10px}}
+@media(max-width:600px){.agent-head .orb.big{width:68px;height:68px}}
+@media(max-width:600px){
+  .agent{height:64dvh}
+  body.agent-open{padding-bottom:calc(64dvh + 12px)}
+  input,select,textarea,.btn{scroll-margin-bottom:calc(64dvh + 24px)}
+  .agent .chat{min-height:60px}
+}

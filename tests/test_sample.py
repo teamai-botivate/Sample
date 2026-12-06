@@ -62,6 +62,42 @@ class Directory(unittest.TestCase):
         fills = [e for e in ev if e["type"] == "fill"]
         self.assertTrue(all(f["partial"] for f in fills)); self.assertEqual(fills[0]["fields"]["employee_id"], 2)
 
+class Streaming(unittest.TestCase):
+    def test_openai_stream_parsing_and_sentences(self):
+        import httpx
+        sse = "".join("data: " + json.dumps(c) + "\n\n" for c in [
+            {"choices": [{"delta": {"content": "Roshan Kumar mil gaye. "}}]},
+            {"choices": [{"delta": {"content": "Task kal ka rakhu?"}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "find_employee", "arguments": "{\"na"}}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "me\": \"Roshan\"}"}}]}}]},
+        ]) + "data: [DONE]\n\n"
+        real = httpx.AsyncClient
+        class Fake(real):
+            def __init__(self, *a, **k):
+                k["transport"] = httpx.MockTransport(lambda req: httpx.Response(200, content=sse.encode(), headers={"content-type": "text/event-stream"}))
+                super().__init__(*a, **k)
+        httpx.AsyncClient = Fake
+        os.environ["OPENAI_API_KEY"] = "sk-test"
+        try:
+            got = []
+            msg = asyncio.run(agent.openai_llm([{"role": "user", "content": "x"}], agent.TOOLS, got.append))
+        finally:
+            httpx.AsyncClient = real; os.environ["OPENAI_API_KEY"] = ""
+        self.assertEqual("".join(got), "Roshan Kumar mil gaye. Task kal ka rakhu?")
+        self.assertEqual(msg["tool_calls"][0]["function"]["name"], "find_employee")
+        self.assertEqual(json.loads(msg["tool_calls"][0]["function"]["arguments"]), {"name": "Roshan"})
+    def test_agent_emits_sentence_parts_as_they_stream(self):
+        c = db.connect(":memory:"); db.seed(c); ses = agent.Session("st"); ev = []
+        async def llm(messages, tool_defs, on_delta=None):
+            for p in ["Pehla vaakya. Dusra ", "vaakya. Teesra"]:
+                on_delta(p)
+            return {"role": "assistant", "content": "Pehla vaakya. Dusra vaakya. Teesra"}
+        llm.streams = True
+        asyncio.run(agent.run_turn(c, ses, "hi", ev.append, llm))
+        says = [e for e in ev if e["type"] == "say"]
+        self.assertEqual([e["text"] for e in says], ["Pehla vaakya.", "Dusra vaakya.", "Teesra"])
+        self.assertTrue(all(e.get("part") and e["id"] == says[0]["id"] for e in says))
+
 class Stop(unittest.TestCase):
     def test_stop_during_work_runs_no_tools_and_keeps_history_valid(self):
         c = db.connect(":memory:"); db.seed(c); s = agent.Session("z"); ev = []

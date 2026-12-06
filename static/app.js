@@ -206,6 +206,11 @@
           else if (ev.type === "choices") setChips(ev.options);
           else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
           else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.card); }
+          else if (ev.type === "say" && ev.part) { // the reply arrives sentence by sentence: shown and spoken at once
+            let b = document.getElementById("say-" + ev.id);
+            if (!b) { bubble("ai", ev.text); b = $("chat").lastChild; b.id = "say-" + ev.id; } else { b.textContent += " " + ev.text; $("chat").scrollTop = 1e6; }
+            if (live) say(ev.text);
+          }
           else if (ev.type === "say") {
             bubble("ai", ev.text);
             if (ev.progress) { if (live) progressTimer = setTimeout(() => say(ev.text), 1800); } // a progress line is spoken only if the work is really slow
