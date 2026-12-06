@@ -17,7 +17,7 @@ uvicorn app.main:app --reload
 Open http://localhost:8000. Tests: `python -m unittest discover -s tests`.
 
 ## Deploy on Render
-New → Blueprint → this repo (`render.yaml`). Set the env vars `OPENAI_API_KEY`, `ASSEMBLYAI_API_KEY`, `DEMO_PASSCODE` (the passcode people must enter; recommended because the URL is public and the keys cost money). Daily/minute limits are built in (`MAX_AGENT_CALLS_PER_DAY`, …).
+New → Blueprint → this repo (`render.yaml`). Set the env vars `OPENAI_API_KEY`, `ASSEMBLYAI_API_KEY` (the URL is public and the keys cost money: the built-in daily/minute limits protect it). Daily/minute limits are built in (`MAX_AGENT_CALLS_PER_DAY`, …).
 
 ## Try
 - "Roshan Kumar ko kal GST return ka task do" → resolves, fills, asks to confirm.

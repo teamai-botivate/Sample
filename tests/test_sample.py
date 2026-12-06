@@ -2,7 +2,7 @@ import asyncio, json, os, sys, unittest, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "t.db")
 os.environ["OPENAI_API_KEY"] = ""
-os.environ["DEMO_PASSCODE"] = ""
+os.environ["ASSEMBLYAI_API_KEY"] = ""
 from datetime import datetime, timedelta
 from app import agent, config, db, tools
 from app import main

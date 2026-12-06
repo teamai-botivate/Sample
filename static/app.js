@@ -5,19 +5,10 @@
 
   const api = async (url, opts = {}) => {
     const r = await fetch(url, { ...opts, headers: { "Content-Type": "application/json", "X-Session": SID, ...(opts.headers || {}) } });
-    if (r.status === 401) { showLock(); throw new Error("locked"); }
     return r;
   };
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-
-  // ── lock ──
-  function showLock() { $("lock").classList.remove("hidden"); }
-  $("lockForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ passcode: $("passcode").value }) });
-    if (r.ok) { $("lock").classList.add("hidden"); boot(); } else $("lockErr").textContent = "Wrong passcode";
-  });
 
   // ── pages ──
   function openPage(p) {
@@ -164,7 +155,7 @@
         }
       }
       await Promise.all(fills);
-    } catch (e) { if (e.message !== "locked") bubble("err", "Connection problem. Please try again."); }
+    } catch (e) { bubble("err", "Connection problem. Please try again."); }
     finally { busy = false; refreshOrb(); }
     if (live && spoken.length) await speak(spoken.join(" "));
   }
@@ -233,7 +224,6 @@
   // ── boot ──
   async function boot() {
     STATUS = await (await fetch("/api/status")).json();
-    if (STATUS.needs_passcode && !STATUS.authed) return showLock();
     META = await (await api("/api/meta")).json();
     fillSelects(); await loadRecent();
     if (!STATUS.ai) $("agentNote").textContent = "AI key not set on the server: the agent cannot answer yet.";

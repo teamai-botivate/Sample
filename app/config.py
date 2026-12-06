@@ -44,7 +44,6 @@ ASSEMBLYAI_TOKEN_URL = lambda: env("ASSEMBLYAI_TOKEN_URL", "https://streaming.as
 ASSEMBLYAI_WS_URL = lambda: env("ASSEMBLYAI_WS_URL", "wss://streaming.assemblyai.com/v3/ws")  # noqa: E731
 SPEECH_MODEL = lambda: env("ASSEMBLYAI_SPEECH_MODEL", "universal-3-6-pro")  # noqa: E731
 DB_PATH = lambda: env("DB_PATH", os.path.join("data", "sample.db"))  # noqa: E731
-DEMO_PASSCODE = lambda: env("DEMO_PASSCODE")                   # noqa: E731  (empty = no gate, local use)
 
 # Cost guards for a public demo URL
 MAX_AGENT_CALLS_PER_DAY = lambda: env_int("MAX_AGENT_CALLS_PER_DAY", 300)   # noqa: E731

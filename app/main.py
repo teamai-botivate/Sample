@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import time
 from collections import OrderedDict, defaultdict, deque
@@ -29,15 +27,6 @@ _minute: dict[str, deque] = defaultdict(deque)
 _day: dict[str, int] = defaultdict(int)
 _day_key = {"d": config.today_ist()}
 _llm_override: dict[str, Any] = {"llm": None}  # tests put a fake model here
-
-
-def _cookie_value() -> str:
-    return hmac.new(b"autorocket-sample", config.DEMO_PASSCODE().encode(), hashlib.sha256).hexdigest()
-
-
-def gate(request: Request) -> None:
-    if config.DEMO_PASSCODE() and not hmac.compare_digest(request.cookies.get("demo", ""), _cookie_value()):
-        raise HTTPException(401, "passcode required")
 
 
 def _ip(request: Request) -> str:
@@ -81,41 +70,27 @@ def healthz() -> dict[str, bool]:
     return {"ok": True}
 
 
-@app.post("/api/login")
-async def login(request: Request, response: Response) -> dict[str, bool]:
-    body = await request.json()
-    code = config.DEMO_PASSCODE()
-    if code and not hmac.compare_digest(str(body.get("passcode", "")), code):
-        raise HTTPException(401, "wrong passcode")
-    response.set_cookie("demo", _cookie_value() if code else "", httponly=True, samesite="lax", max_age=86400)
-    return {"ok": True}
-
-
 @app.get("/api/status")
 def status(request: Request) -> dict[str, Any]:
-    authed = True
-    if config.DEMO_PASSCODE():
-        authed = hmac.compare_digest(request.cookies.get("demo", ""), _cookie_value())
     return {
-        "needs_passcode": bool(config.DEMO_PASSCODE()), "authed": authed,
         "ai": bool(config.OPENAI_API_KEY()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
         "model": config.OPENAI_MODEL(), "today": config.today_ist(),
     }
 
 
-@app.get("/api/meta", dependencies=[Depends(gate)])
+@app.get("/api/meta")
 def meta() -> dict[str, Any]:
     return {"people": db.people(_conn), "departments": db.departments(_conn), "frequencies": list(tools.FREQUENCIES), "today": config.today_ist(),
             "holidays": db.rows(_conn, "SELECT date, name FROM holidays ORDER BY date"),
             "leaves": db.rows(_conn, "SELECT u.name, l.from_date, l.to_date FROM leaves l JOIN users u ON u.id = l.user_id")}
 
 
-@app.get("/api/tasks", dependencies=[Depends(gate)])
+@app.get("/api/tasks")
 def get_tasks(employee_id: int | None = None, status: str | None = None) -> dict[str, Any]:
     return {"tasks": db.tasks(_conn, employee_id, status if status in ("pending", "overdue", "done") else None, 100)}
 
 
-@app.post("/api/tasks", dependencies=[Depends(gate)])
+@app.post("/api/tasks")
 async def post_task(request: Request) -> dict[str, Any]:
     limit(request, "manual", 200)
     body = await request.json()
@@ -128,7 +103,7 @@ async def post_task(request: Request) -> dict[str, Any]:
     return res
 
 
-@app.post("/api/reset", dependencies=[Depends(gate)])
+@app.post("/api/reset")
 def reset(request: Request) -> dict[str, bool]:
     limit(request, "reset", 20)
     db.seed(_conn)
@@ -136,7 +111,7 @@ def reset(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
-@app.get("/api/voice/token", dependencies=[Depends(gate)])
+@app.get("/api/voice/token")
 async def voice_token(request: Request) -> dict[str, Any]:
     limit(request, "voice", config.MAX_TOKENS_PER_DAY())
     res = await voice.make_session(_conn)
@@ -145,7 +120,7 @@ async def voice_token(request: Request) -> dict[str, Any]:
     return res
 
 
-@app.post("/api/agent/message", dependencies=[Depends(gate)])
+@app.post("/api/agent/message")
 async def agent_message(request: Request, session: agent.Session = Depends(session_for)) -> StreamingResponse:
     limit(request, "agent", config.MAX_AGENT_CALLS_PER_DAY(), config.MAX_AGENT_CALLS_PER_MINUTE())
     body = await request.json()
@@ -177,7 +152,7 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-@app.post("/api/agent/confirm", dependencies=[Depends(gate)])
+@app.post("/api/agent/confirm")
 async def agent_confirm(session: agent.Session = Depends(session_for)) -> dict[str, Any]:
     async with session.lock:
         events: list[dict[str, Any]] = []
@@ -189,7 +164,7 @@ async def agent_confirm(session: agent.Session = Depends(session_for)) -> dict[s
         return res
 
 
-@app.post("/api/agent/cancel", dependencies=[Depends(gate)])
+@app.post("/api/agent/cancel")
 async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
     async with session.lock:
         session.draft = None
@@ -197,7 +172,7 @@ async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[st
     return {"ok": True}
 
 
-@app.post("/api/agent/reset", dependencies=[Depends(gate)])
+@app.post("/api/agent/reset")
 async def agent_reset(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
     async with session.lock:
         session.messages.clear()
@@ -207,7 +182,7 @@ async def agent_reset(session: agent.Session = Depends(session_for)) -> dict[str
     return {"ok": True}
 
 
-@app.post("/api/tts", dependencies=[Depends(gate)])
+@app.post("/api/tts")
 async def tts(request: Request) -> Response:
     limit(request, "tts", config.MAX_TTS_PER_DAY())
     key = config.OPENAI_API_KEY()
