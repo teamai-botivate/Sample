@@ -11,19 +11,37 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ── pages ──
-  function openPage(p) {
+  const TITLES = { assign: "Assign Task", tasks: "All Tasks", employees: "Employees" };
+  function openPage(p, opts = {}) {
     document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === p));
-    $("page-assign").classList.toggle("hidden", p !== "assign");
-    $("page-tasks").classList.toggle("hidden", p !== "tasks");
-    $("pageTitle").textContent = p === "assign" ? "Assign Task" : "All Tasks";
+    ["assign", "tasks", "employees"].forEach((n) => $("page-" + n).classList.toggle("hidden", n !== p));
+    $("pageTitle").textContent = TITLES[p];
     if (p === "tasks") loadTasks();
+    if (p === "employees") loadEmployees(opts.department_id || 0, opts.employee_id || 0);
   }
+
+  // ── employees (the agent opens this page when it checks people, so you see what it sees) ──
+  async function loadEmployees(deptId, empId) {
+    $("empDept").value = deptId || "";
+    const r = await (await api("/api/employees" + (deptId ? "?department_id=" + deptId : ""))).json();
+    $("empCount").textContent = `${r.department}: ${r.count} people`;
+    $("empRows").innerHTML = r.employees.map((e) => `<tr data-id="${e.id}" class="${e.id === empId ? "sel" : ""}"><td><b>${esc(e.name)}</b></td><td>${esc(e.department)}</td><td>${e.role.toLowerCase()}</td><td>${e.open_tasks}</td><td><span class="pill ${e.on_leave_today ? "leave" : "ok"}">${e.on_leave_today ? "On leave" : "Available"}</span></td></tr>`).join("");
+    $("empRows").querySelectorAll("tr").forEach((tr) => tr.addEventListener("click", () => showEmployee(+tr.dataset.id, tr)));
+    if (empId) { const tr = $("empRows").querySelector(`tr[data-id="${empId}"]`); showEmployee(empId, tr); tr?.scrollIntoView({ block: "nearest" }); }
+  }
+  async function showEmployee(id, tr) {
+    $("empRows").querySelectorAll("tr").forEach((x) => x.classList.toggle("sel", x === tr));
+    const d = await (await api("/api/employees/" + id)).json();
+    $("empDetail").innerHTML = `<h3>${esc(d.name)}</h3><dl class="kv"><dt>Department</dt><dd>${esc(d.department)}</dd><dt>Role</dt><dd>${d.role.toLowerCase()}</dd><dt>Email</dt><dd>${esc(d.email)}</dd><dt>Today</dt><dd>${d.on_leave_today ? "On leave" : "Available"}</dd><dt>Tasks</dt><dd>${d.tasks_open} open, ${d.tasks_overdue} overdue</dd>${d.upcoming_leaves.length ? `<dt>Leave</dt><dd>${d.upcoming_leaves.map((l) => `${l.from_date} → ${l.to_date}`).join(", ")}</dd>` : ""}</dl>${d.open_tasks.map((t) => `<div class="mini-task"><b>${esc(t.title)}</b><br><small>${t.code} · due ${t.due} · ${t.status}</small></div>`).join("")}`;
+  }
+  $("empDept").addEventListener("change", () => loadEmployees(+$("empDept").value, 0));
   document.querySelectorAll("nav a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openPage(a.dataset.page); }));
 
   // ── form ──
   const F = (n) => $("f_" + n);
   function fillSelects() {
     F("department").innerHTML = META.departments.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
+    $("empDept").innerHTML = `<option value="">All departments</option>` + META.departments.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("");
     F("frequency").innerHTML = META.frequencies.map((f) => `<option value="${f}">${f.replace("_", " ")}</option>`).join("");
     fillPeople();
     F("due_date").min = META.today;
@@ -59,20 +77,19 @@
   $("resetBtn").addEventListener("click", async () => { if (!confirm("Reset the dummy data?")) return; await api("/api/reset", { method: "POST" }); chatClear(); await boot(); });
 
   // the agent fills the real form, field by field, so the user watches it happen
-  async function animateFill(f) {
+  let fillQueue = Promise.resolve();
+  const queueFill = (f, partial) => (fillQueue = fillQueue.then(() => animateFill(f, partial)).catch(() => {}));
+  async function animateFill(f, partial) {
     openPage("assign");
     const set = async (el, v) => { el.value = v; el.classList.add("filled"); el.scrollIntoView({ block: "nearest", behavior: "smooth" }); await wait(380); };
-    clearForm();
-    document.querySelectorAll(".filled").forEach((n) => n.classList.remove("filled"));
-    F("department").value = f.department_id; fillPeople(f.employee_id);
-    F("department").classList.add("filled"); await wait(380);
-    await set(F("employee"), f.employee_id);
-    await set(F("title"), f.title);
+    if (!partial) { clearForm(); document.querySelectorAll(".filled").forEach((n) => n.classList.remove("filled")); }
+    if (f.department_id != null) { F("department").value = f.department_id; fillPeople(f.employee_id); F("department").classList.add("filled"); await wait(300); }
+    if (f.employee_id != null) await set(F("employee"), f.employee_id);
+    if (f.title != null) await set(F("title"), f.title);
     if (f.description && f.description !== f.title) await set(F("description"), f.description);
-    await set(F("due_date"), f.due_date);
-    await set(F("due_time"), f.due_time);
-    await set(F("frequency"), f.frequency);
-    $("taskForm").scrollIntoView({ block: "nearest" });
+    if (f.due_date != null) await set(F("due_date"), f.due_date);
+    if (f.due_time != null) await set(F("due_time"), f.due_time);
+    if (f.frequency != null) await set(F("frequency"), f.frequency);
   }
 
   // ── agent panel ──
@@ -147,9 +164,9 @@
           if (!line) continue;
           const ev = JSON.parse(line);
           if (ev.type === "step") renderStep(ev);
-          else if (ev.type === "page") openPage(ev.page);
+          else if (ev.type === "page") openPage(ev.page, ev);
           else if (ev.type === "choices") setChips(ev.options);
-          else if (ev.type === "fill") fills.push(animateFill(ev.fields));
+          else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
           else if (ev.type === "approval") await Promise.all(fills), renderApproval(ev.card);
           else if (ev.type === "say") { bubble("ai", ev.text); spoken.push(ev.text); }
           else if (ev.type === "created") await Promise.all(fills), onCreated(ev.task);

@@ -72,9 +72,40 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "list_employees",
+            "description": "List the employees of a department (or of the whole company when no department is given) with role, open tasks and whether they are on leave today. It also opens the Employees page so the user sees the same list. Use it for 'who is in Accounts', 'how many people in Sales', 'who is on leave'. NEVER say a department is empty or unknown without calling this.",
+            "parameters": {"type": "object", "properties": {"department": {"type": "string", "description": "department name in English, e.g. Accounts"}}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "employee_details",
+            "description": "Full details of one employee (department, role, email, upcoming leave, open and overdue tasks). Shows the person on the Employees page. Use for 'tell me about Roshan Kumar', 'what is on his plate'. Get the id from find_employee first.",
+            "parameters": {"type": "object", "properties": {"employee_id": {"type": "integer"}}, "required": ["employee_id"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_form",
+            "description": "Fill fields of the Assign Task form for the user to watch, as soon as you learn them (title, due date, time, repeat, description). Any subset. It does not create anything. The employee is filled automatically once find_employee resolves one.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"}, "description": {"type": "string"}, "employee_id": {"type": "integer"},
+                    "due_date": {"type": "string", "description": "YYYY-MM-DD"}, "due_time": {"type": "string", "description": "HH:MM"},
+                    "frequency": {"type": "string", "enum": list(tools.FREQUENCIES)},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "open_page",
-            "description": "Open a page of the app for the user: 'assign' (Assign Task form) or 'tasks' (all tasks).",
-            "parameters": {"type": "object", "properties": {"page": {"type": "string", "enum": ["assign", "tasks"]}}, "required": ["page"]},
+            "description": "Open a page of the app for the user: 'assign' (Assign Task form), 'tasks' (all tasks) or 'employees' (people directory).",
+            "parameters": {"type": "object", "properties": {"page": {"type": "string", "enum": ["assign", "tasks", "employees"]}}, "required": ["page"]},
         },
     },
     {
@@ -131,6 +162,8 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "LANGUAGE: reply in the language the user speaks: English, Hindi (Devanagari) or Hinglish (Roman letters). Keep the language of the conversation; do not switch language because of one garbled word. Keep every reply to ONE or TWO short sentences, "
         "plain spoken style, no markdown, no lists: your words are read aloud.\n"
         "RULES:\n"
+        "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
+        "0b. While you collect a task, call update_form as soon as you learn a field so the user watches the form fill; a found employee is filled automatically.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
         "3. When you have employee, title and date, call prepare_task, then recap in one sentence (who, what, when) and ask 'confirm?'. Do NOT say the task is created.\n"
@@ -226,6 +259,10 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
             emit({"type": "choices", "options": [f"{m['name']} ({m['department']})" for m in res["matches"][:4]]})
         detail = names if res["status"] != "not_found" else f"No match for \"{res['query']}\""
         _step(emit, sid, "Finding the employee", status, detail)
+        if res["status"] == "resolved":
+            m = res["matches"][0]
+            u = conn.execute("SELECT department_id FROM users WHERE id = ?", (m["id"],)).fetchone()
+            emit({"type": "fill", "partial": True, "fields": {"department_id": u["department_id"], "employee_id": m["id"]}})
         return res
     if name == "check_availability":
         _step(emit, sid, "Checking availability", "active")
@@ -250,6 +287,53 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         res = tools.list_tasks(conn, eid, args.get("status"))
         _step(emit, sid, "Looking up tasks", "done" if res.get("ok") else "error", f"{res.get('count', 0)} found" if res.get("ok") else res.get("error", ""))
         return res
+    if name == "list_employees":
+        _step(emit, sid, "Checking the employee list", "active")
+        res = tools.list_employees(conn, str(args.get("department") or "") or None)
+        if res["ok"]:
+            emit({"type": "page", "page": "employees", "department_id": res["department_id"]})
+            _step(emit, sid, "Checking the employee list", "done", f"{res['department']}: {res['count']} people")
+        else:
+            _step(emit, sid, "Checking the employee list", "error", res["error"])
+        return res
+    if name == "employee_details":
+        _step(emit, sid, "Opening the employee", "active")
+        try:
+            eid = int(args.get("employee_id"))
+        except (TypeError, ValueError):
+            eid = -1
+        res = tools.employee_details(conn, eid)
+        if res["ok"]:
+            emit({"type": "page", "page": "employees", "department_id": res["department_id"], "employee_id": eid})
+            _step(emit, sid, "Opening the employee", "done", f"{res['name']} · {res['department']} · {res['tasks_open']} open tasks")
+        else:
+            _step(emit, sid, "Opening the employee", "error", res["error"])
+        return res
+    if name == "update_form":
+        fields: dict[str, Any] = {}
+        try:
+            if args.get("employee_id") is not None:
+                u = conn.execute("SELECT id, department_id FROM users WHERE id = ?", (int(args["employee_id"]),)).fetchone()
+                if u:
+                    fields.update({"department_id": u["department_id"], "employee_id": u["id"]})
+        except (TypeError, ValueError):
+            pass
+        if str(args.get("title") or "").strip():
+            fields["title"] = str(args["title"]).strip()[:200]
+        if str(args.get("description") or "").strip():
+            fields["description"] = str(args["description"]).strip()[:500]
+        if tools._is_date(args.get("due_date")):
+            fields["due_date"] = str(args["due_date"])
+        if tools._is_time(args.get("due_time")):
+            fields["due_time"] = str(args["due_time"])
+        if args.get("frequency") in tools.FREQUENCIES:
+            fields["frequency"] = args["frequency"]
+        if not fields:
+            return {"ok": False, "error": "nothing valid to fill"}
+        emit({"type": "page", "page": "assign"})
+        emit({"type": "fill", "partial": True, "fields": fields})
+        _step(emit, sid, "Filling the form", "done", ", ".join(k.replace("_id", "").replace("_", " ") for k in fields if k != "department_id"))
+        return {"ok": True, "filled": list(fields)}
     if name == "open_page":
         page = args.get("page")
         if page not in tools.PAGES:

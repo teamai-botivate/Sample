@@ -39,6 +39,29 @@ class Tools(unittest.TestCase):
         r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": plus(2)}, "t"); self.assertFalse(r["ok"]); self.assertEqual(len(db.tasks(self.c, limit=999)), before)
         r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": free}, "t"); self.assertTrue(r["ok"]); self.assertEqual(len(db.tasks(self.c, limit=999)), before + 1)
 
+class Directory(unittest.TestCase):
+    def setUp(self):
+        self.c = db.connect(":memory:"); db.seed(self.c)
+    def test_hindi_names(self):
+        self.assertEqual(tools.find_employee(self.c, "रोशन कुमार")["matches"][0]["id"], 2)
+        self.assertEqual(tools.find_employee(self.c, "रोशन")["status"], "ambiguous")
+        self.assertEqual(tools.find_employee(self.c, "roshn kumar")["matches"][0]["id"], 2)
+    def test_department_listing(self):
+        for q in ("Accounts", "अकाउंट्स", "accounts me"):
+            r = tools.list_employees(self.c, q); self.assertTrue(r["ok"]); self.assertEqual(r["department"], "Accounts"); self.assertIn("Roshan Kumar", [e["name"] for e in r["employees"]])
+        self.assertFalse(tools.list_employees(self.c, "Nonexistent dept")["ok"])
+        self.assertEqual(tools.list_employees(self.c)["count"], 40)
+    def test_details(self):
+        d = tools.employee_details(self.c, 2); self.assertTrue(d["ok"]); self.assertEqual(d["department"], "Accounts"); self.assertTrue(d["upcoming_leaves"])
+        self.assertFalse(tools.employee_details(self.c, 999)["ok"])
+    def test_agent_tools_emit_pages_and_partial_fill(self):
+        ev = []; s = agent.Session("d")
+        asyncio.run(agent.run_turn(self.c, s, "x", ev.append, script([[("list_employees", {"department": "Accounts"})], [("find_employee", {"name": "Roshan Kumar"})], [("update_form", {"title": "GST", "due_date": plus(1)})], "ok"])))
+        pages = [e for e in ev if e["type"] == "page"]
+        self.assertEqual(pages[0]["page"], "employees"); self.assertTrue(pages[0]["department_id"])
+        fills = [e for e in ev if e["type"] == "fill"]
+        self.assertTrue(all(f["partial"] for f in fills)); self.assertEqual(fills[0]["fields"]["employee_id"], 2)
+
 class Agent(unittest.TestCase):
     def setUp(self):
         self.c = db.connect(":memory:"); db.seed(self.c); self.s = agent.Session("s"); self.ev = []
@@ -76,6 +99,8 @@ class Api(unittest.TestCase):
         self.assertFalse(c.get("/api/status").json()["ai"])
         self.assertEqual(len(c.get("/api/meta").json()["people"]), 40)
         self.assertEqual(c.get("/").status_code, 200)
+        self.assertEqual(c.get("/api/employees?department_id=2").json()["department"], "Accounts")
+        self.assertEqual(c.get("/api/employees/2").json()["name"], "Roshan Kumar")
         self.assertEqual(c.get("/api/voice/token").status_code, 503)
         main._llm_override["llm"] = script([[("list_tasks", {"employee_id": 2, "status": "pending"})], "Roshan has some pending."])
         r = c.post("/api/agent/message", json={"text": "pending?"}, headers={"X-Session": "a"})

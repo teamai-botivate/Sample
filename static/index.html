@@ -12,6 +12,7 @@
   <nav>
     <a href="#" data-page="assign" class="active">Assign Task</a>
     <a href="#" data-page="tasks">All Tasks</a>
+    <a href="#" data-page="employees">Employees</a>
   </nav>
   <div class="side-foot">
     <span class="tag">Sample · dummy data</span>
@@ -51,6 +52,16 @@
 
   <section id="page-tasks" class="page hidden">
     <div class="card"><table class="tbl"><thead><tr><th>ID</th><th>Task</th><th>Assigned to</th><th>Department</th><th>Due</th><th>Repeats</th><th>Status</th><th>By</th></tr></thead><tbody id="taskRows"></tbody></table></div>
+  </section>
+  <section id="page-employees" class="page hidden">
+    <div class="grid emp-grid">
+      <div class="card">
+        <label>Department<select id="empDept"></select></label>
+        <div id="empCount" class="hint"></div>
+        <table class="tbl"><thead><tr><th>Name</th><th>Department</th><th>Role</th><th>Open</th><th>Today</th></tr></thead><tbody id="empRows"></tbody></table>
+      </div>
+      <div class="card" id="empDetail"><div class="hint">Pick an employee to see the details.</div></div>
+    </div>
   </section>
 </main>
 

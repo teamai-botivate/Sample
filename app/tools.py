@@ -16,7 +16,7 @@ from . import config, db
 
 WEEKLY_OFF = 6  # Sunday (Monday = 0)
 FREQUENCIES = ("one_time", "daily", "weekly", "monthly")
-PAGES = ("assign", "tasks")
+PAGES = ("assign", "tasks", "employees")
 
 _STOP = {
     "ko", "ka", "ki", "ke", "to", "the", "for", "assign", "task", "give", "do", "se", "wala", "wale", "wali", "ji", "sir", "madam",
@@ -24,16 +24,71 @@ _STOP = {
 }
 
 
+_DEV_CONS = {"क": "k", "ख": "kh", "ग": "g", "घ": "gh", "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh",
+             "ण": "n", "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n", "प": "p", "फ": "f", "ब": "b", "भ": "bh", "म": "m", "य": "y",
+             "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s", "ह": "h", "ड़": "r", "ढ़": "rh", "ळ": "l"}
+_DEV_VOW = {"अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "ऑ": "o", "ऋ": "ri"}
+_DEV_MATRA = {"ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ृ": "ri"}
+
+
+def translit(text: str) -> str:
+    """Devanagari -> Latin letters, roughly as it sounds (the speech-to-text often writes Hindi names in Devanagari)."""
+    if not re.search(r"[\u0900-\u097F]", text or ""):
+        return text
+    out: list[str] = []
+    chars = list(text.replace("क्ष", "क\u094dष").replace("ज्ञ", "ग\u094dय"))
+    i = 0
+    while i < len(chars):
+        ch = chars[i]
+        nxt = chars[i + 1] if i + 1 < len(chars) else ""
+        if nxt == "\u093c" and ch + nxt in _DEV_CONS:  # nukta forms
+            ch, i = ch + nxt, i + 1
+            nxt = chars[i + 1] if i + 1 < len(chars) else ""
+        if ch in _DEV_CONS:
+            out.append(_DEV_CONS[ch])
+            if nxt in _DEV_MATRA or nxt == "\u094d":
+                pass  # a vowel sign or a virama follows: no inherent 'a'
+            elif nxt and "\u0900" <= nxt <= "\u097F" and nxt not in "ंँः":
+                out.append("a")  # inside a word
+            elif nxt in ("ं", "ँ", "ः"):
+                out.append("a")
+        elif ch in _DEV_VOW:
+            out.append(_DEV_VOW[ch])
+        elif ch in _DEV_MATRA:
+            out.append(_DEV_MATRA[ch])
+        elif ch in ("ं", "ँ"):
+            out.append("n")
+        elif ch == "ः":
+            out.append("h")
+        elif ch in ("\u094d", "\u093c"):
+            pass
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _fold(word: str) -> str:
+    """Spelling variants that sound the same ('Suneel'/'Sunil', 'Roshan'/'Roshn'): compared after this."""
+    w = word.lower()
+    for a, b in (("aa", "a"), ("ee", "i"), ("oo", "u"), ("ph", "f"), ("w", "v"), ("z", "j"), ("kh", "k"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("gh", "g"), ("sh", "s"), ("ch", "c"), ("y", "i")):
+        w = w.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
 def _norm(text: str) -> list[str]:
-    return [t for t in re.sub(r"[^\w\s]", " ", (text or "").lower()).split() if t]
+    return [t for t in re.sub(r"[^\w\s]", " ", translit(text or "").lower()).split() if t]
 
 
 def _word_score(q: str, name_word: str, floor: float = 0.8) -> float:
     if q == name_word:
         return 1.0
-    if len(q) >= 3 and name_word.startswith(q):
+    fq, fn = _fold(q), _fold(name_word)
+    if fq == fn:
+        return 0.97
+    if len(q) >= 3 and (name_word.startswith(q) or (len(fq) >= 3 and fn.startswith(fq))):
         return 0.9
-    ratio = difflib.SequenceMatcher(None, q, name_word).ratio()
+    ratio = max(difflib.SequenceMatcher(None, q, name_word).ratio(), difflib.SequenceMatcher(None, fq, fn).ratio())
     return ratio if ratio >= floor else 0.0
 
 
@@ -241,3 +296,54 @@ def create_task(conn: sqlite3.Connection, draft: dict[str, Any], via: str, actor
                         "FROM tasks t JOIN users u ON u.id = t.assignee_id JOIN departments dpt ON dpt.id = t.department_id WHERE t.id = ?", (task_id,))
     notified = conn.execute("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?", (d["employee_id"],)).fetchone()["n"] > 0
     return {"ok": True, "task": row[0] if row else None, "notified": notified}
+
+
+def match_department(conn: sqlite3.Connection, text: str) -> dict[str, Any] | None:
+    words = [w for w in _norm(text) if w not in _STOP and w not in ("department", "dept", "vibhag", "me", "mein", "ka", "ke", "ki", "kaun", "kon")]
+    best, best_score = None, 0.0
+    for d in db.departments(conn):
+        dw = _norm(d["name"])
+        for w in words:
+            s = max((_word_score(w, x, 0.7) for x in dw), default=0.0)
+            if s > best_score:
+                best, best_score = d, s
+    return best if best_score >= 0.7 else None
+
+
+def _employee_rows(conn: sqlite3.Connection, department_id: int | None = None) -> list[dict[str, Any]]:
+    today = config.today_ist()
+    out = []
+    for p in db.people(conn):
+        if department_id and p["department_id"] != department_id:
+            continue
+        leave = conn.execute("SELECT reason, to_date FROM leaves WHERE user_id = ? AND ? BETWEEN from_date AND to_date", (p["id"], today)).fetchone()
+        open_n = conn.execute("SELECT COUNT(*) AS n FROM tasks WHERE assignee_id = ? AND status != 'done'", (p["id"],)).fetchone()["n"]
+        out.append({"id": p["id"], "name": p["name"], "department": p["department"], "department_id": p["department_id"], "role": p["role"],
+                    "code": p["code"], "open_tasks": open_n, "on_leave_today": bool(leave)})
+    return out
+
+
+def list_employees(conn: sqlite3.Connection, department: str | None = None, department_id: int | None = None) -> dict[str, Any]:
+    """Who works in a department (or everybody). The agent calls this instead of guessing."""
+    dept = None
+    if department_id:
+        dept = next((d for d in db.departments(conn) if d["id"] == department_id), None)
+    elif department:
+        dept = match_department(conn, department)
+    if (department or department_id) and not dept:
+        return {"ok": False, "error": f"No department like '{department}'. Departments: {', '.join(d['name'] for d in db.departments(conn))}."}
+    people = _employee_rows(conn, dept["id"] if dept else None)
+    return {"ok": True, "department": dept["name"] if dept else "All", "department_id": dept["id"] if dept else None, "count": len(people), "employees": people}
+
+
+def employee_details(conn: sqlite3.Connection, employee_id: int) -> dict[str, Any]:
+    rows = [r for r in _employee_rows(conn) if r["id"] == employee_id]
+    if not rows:
+        return {"ok": False, "error": "unknown employee_id"}
+    u = conn.execute("SELECT email FROM users WHERE id = ?", (employee_id,)).fetchone()
+    leaves = db.rows(conn, "SELECT from_date, to_date, reason FROM leaves WHERE user_id = ? AND to_date >= ? ORDER BY from_date", (employee_id, config.today_ist()))
+    open_tasks = db.tasks(conn, assignee_id=employee_id, limit=200)
+    mine = [x for x in open_tasks if x["status"] != "done"]
+    return {"ok": True, **rows[0], "email": u["email"] if u else "", "upcoming_leaves": leaves,
+            "tasks_total": len(open_tasks), "tasks_open": len(mine), "tasks_overdue": len([x for x in mine if x["status"] == "overdue"]),
+            "open_tasks": [{"code": x["code"], "title": x["title"], "due": x["due_date"], "status": x["status"]} for x in mine[:8]]}

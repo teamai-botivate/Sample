@@ -85,6 +85,19 @@ def meta() -> dict[str, Any]:
             "leaves": db.rows(_conn, "SELECT u.name, l.from_date, l.to_date FROM leaves l JOIN users u ON u.id = l.user_id")}
 
 
+@app.get("/api/employees")
+def get_employees(department_id: int | None = None) -> dict[str, Any]:
+    return tools.list_employees(_conn, department_id=department_id)
+
+
+@app.get("/api/employees/{employee_id}")
+def get_employee(employee_id: int) -> dict[str, Any]:
+    res = tools.employee_details(_conn, employee_id)
+    if not res["ok"]:
+        raise HTTPException(404, res["error"])
+    return res
+
+
 @app.get("/api/tasks")
 def get_tasks(employee_id: int | None = None, status: str | None = None) -> dict[str, Any]:
     return {"tasks": db.tasks(_conn, employee_id, status if status in ("pending", "overdue", "done") else None, 100)}
