@@ -176,7 +176,7 @@
     if (live) say(ack);
   }
 
-  let curTurn = 0, curAbort = null, fillEpoch = 0;
+  let curTurn = 0, curAbort = null, fillEpoch = 0, progressTimer = null;
   async function send(text) {
     text = (text || "").trim();
     if (!text) return;
@@ -206,7 +206,11 @@
           else if (ev.type === "choices") setChips(ev.options);
           else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
           else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.card); }
-          else if (ev.type === "say") { bubble("ai", ev.text); if (live) say(ev.text); } // spoken right away, even while the tools still run
+          else if (ev.type === "say") {
+            bubble("ai", ev.text);
+            if (ev.progress) { if (live) progressTimer = setTimeout(() => say(ev.text), 1800); } // a progress line is spoken only if the work is really slow
+            else { clearTimeout(progressTimer); if (live) say(ev.text); }
+          }
           else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task); }
           else if (ev.type === "cancelled") $("approval").classList.add("hidden");
           else if (ev.type === "error") bubble("err", ev.message);
@@ -214,7 +218,7 @@
       }
       await Promise.all(fills);
     } catch (e) { if (e.name !== "AbortError" && !stale()) bubble("err", "Connection problem. Please try again."); }
-    finally { if (!stale()) { busy = false; refreshOrb(); } }
+    finally { clearTimeout(progressTimer); if (!stale()) { busy = false; refreshOrb(); } }
   }
   $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); handleUtterance($("agentText").value); });
 
