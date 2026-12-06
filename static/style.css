@@ -221,3 +221,7 @@ html,body{max-width:100%;overflow-x:hidden}
   input,select,textarea,.btn{scroll-margin-bottom:calc(64dvh + 24px)}
   .agent .chat{min-height:60px}
 }
+
+.bubble.ai ol,.bubble.ai ul{margin:4px 0;padding-left:20px}.bubble.ai li{margin:2px 0}
+.bubble.ai strong{font-weight:650}.bubble.ai code{background:#e8e9f5;border-radius:4px;padding:0 4px}
+.bubble.user,.bubble.err{white-space:pre-wrap}.bubble.ai{white-space:normal;overflow-wrap:anywhere}

@@ -113,7 +113,11 @@
   $("agentClose").addEventListener("click", () => { setOpen(false); stopLive(); });
   $("agentMin").addEventListener("click", () => { const m = panel.classList.toggle("min"); document.body.classList.toggle("agent-min", m); $("agentMin").textContent = m ? "+" : "–"; });
   function greet() { bubble("ai", "Hi! Tell me who to give a task to, what, and by when. English, हिन्दी or Hinglish.", true); setChips(["Roshan ko kal GST return ka task do", "Assign a task to Neha Singh for tomorrow", "Roshan Kumar ke kitne pending tasks hain?"]); }
-  function bubble(cls, text) { const d = document.createElement("div"); d.className = "bubble " + cls; d.textContent = text; $("chat").appendChild(d); $("chat").scrollTop = 1e6; }
+  function bubble(cls, text) {
+    const d = document.createElement("div"); d.className = "bubble " + cls; d.dataset.raw = text;
+    if (cls === "ai") d.innerHTML = AR.md(text); else d.textContent = text;
+    $("chat").appendChild(d); $("chat").scrollTop = 1e6; return d;
+  }
   function chatClear() { $("chat").innerHTML = ""; $("steps").innerHTML = ""; $("steps").classList.add("hidden"); $("approval").classList.add("hidden"); setChips([]); }
   function setChips(list) { $("chips").innerHTML = ""; list.forEach((t) => { const b = document.createElement("button"); b.type = "button"; b.className = "chip"; b.textContent = t; b.onclick = () => send(t); $("chips").appendChild(b); }); }
   $("agentClear").addEventListener("click", async () => { await api("/api/agent/reset", { method: "POST" }); chatClear(); greet(); });
@@ -208,13 +212,14 @@
           else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.card); }
           else if (ev.type === "say" && ev.part) { // the reply arrives sentence by sentence: shown and spoken at once
             let b = document.getElementById("say-" + ev.id);
-            if (!b) { bubble("ai", ev.text); b = $("chat").lastChild; b.id = "say-" + ev.id; } else { b.textContent += " " + ev.text; $("chat").scrollTop = 1e6; }
-            if (live) say(ev.text);
+            if (!b) { b = bubble("ai", ""); b.id = "say-" + ev.id; }
+            AR.addPart(b, ev.text); $("chat").scrollTop = 1e6;
+            if (live) say(AR.plain(ev.text));
           }
           else if (ev.type === "say") {
             bubble("ai", ev.text);
             if (ev.progress) { if (live) progressTimer = setTimeout(() => say(ev.text), 1800); } // a progress line is spoken only if the work is really slow
-            else { clearTimeout(progressTimer); if (live) say(ev.text); }
+            else { clearTimeout(progressTimer); if (live) say(AR.plain(ev.text)); }
           }
           else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task); }
           else if (ev.type === "cancelled") $("approval").classList.add("hidden");

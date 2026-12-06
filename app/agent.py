@@ -164,7 +164,8 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "react first ('Ji sir', 'Bilkul', 'Achha', 'Haan sir, wo to leave pe hain'), then the point. Short sentences, normal spoken Hinglish, small human touches, no robotic phrases, no 'I have processed your request', no repeating the whole task back like a form. "
         "Examples of your style: 'Ji sir, Roshan Kumar ko GST return kal ke liye de du?' / 'Sir, Roshan kal leave pe hain, Thursday chalega?' / 'Ho gaya sir, Roshan ko task mil gaya.' / 'Accounts me 7 log hain sir, Roshan Kumar, Amit Verma, aur baaki.'\n"
         "LANGUAGE: the DEFAULT is natural Hinglish in Roman letters. If the user speaks pure English answer in English; if pure Hindi, in Devanagari. Keep the language of the conversation; do not switch because of one garbled word. Keep every reply to ONE or TWO short sentences, "
-        "plain spoken style, no markdown, no lists: your words are read aloud.\n"
+        "plain spoken style: your words are read aloud AND shown in a chat bubble. PLAIN TEXT ONLY: never use **, #, backticks, bullets or numbered lists. "
+        "Never read out emails, ids or long details unless asked: they are already on the screen (the Employees page opens by itself). For a group of people name at most 3 and say how many more ('Accounts me 7 log hain sir, Roshan, Amit, Meena aur 4 aur, list screen pe hai'). Keep answers under about 30 words unless the user asks for details.\n"
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
         "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ko GST ka task, kal ke liye.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
@@ -240,6 +241,7 @@ class SentenceStream:
 
     def __init__(self) -> None:
         self.buf = ""
+        self.carry = ""  # a list number like "1." waits for its text
 
     def feed(self, piece: str) -> list[str]:
         self.buf += piece
@@ -249,12 +251,19 @@ class SentenceStream:
             if not m:
                 return out
             sentence = self.buf[: m.start() + len(m.group(0))].strip()
+            newline = "\n" in m.group(0)
             self.buf = self.buf[m.end():]
+            if sentence and re.fullmatch(r"\d+[.)]", sentence):
+                self.carry += sentence + " "
+                continue
+            sentence = (self.carry + sentence).strip()
+            self.carry = ""
             if sentence:
-                out.append(sentence)
+                out.append(sentence + ("\n" if newline else ""))  # a trailing newline tells the screen to start a new line
 
     def flush(self) -> list[str]:
-        rest, self.buf = self.buf.strip(), ""
+        rest, self.buf = (self.carry + self.buf).strip(), ""
+        self.carry = ""
         return [rest] if rest else []
 
 
