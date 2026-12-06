@@ -27,3 +27,10 @@ New → Blueprint → this repo (`render.yaml`). Set the env vars `OPENAI_API_KE
 
 ## Not in this sample
 Real login/tenancy, the production database, true speech-to-speech streaming. It shows the experience and the safety model, not the production integration.
+
+## Docker
+```
+docker build -t autorocket-sample .
+docker run --rm -p 8000:8000 --env-file .env autorocket-sample
+```
+or `docker compose up --build`. Render uses the same Dockerfile (`render.yaml`, runtime: docker).

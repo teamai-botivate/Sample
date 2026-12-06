@@ -1,14 +1,11 @@
 services:
   - type: web
     name: autorocket-ai-agent-sample
-    runtime: python
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /healthz
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.11
       - key: OPENAI_API_KEY
         sync: false
       - key: ASSEMBLYAI_API_KEY
