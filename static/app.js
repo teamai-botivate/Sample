@@ -96,7 +96,13 @@
   const panel = $("agentPanel");
   let busy = false, live = false, speaking = false;
   function setOpen(on) { panel.classList.toggle("hidden", !on); document.body.classList.toggle("agent-open", on); if (on) { panel.classList.remove("min"); document.body.classList.remove("agent-min"); } }
-  $("agentBtn").addEventListener("click", () => { setOpen(true); if (!$("chat").children.length) greet(); });
+  // one tap on the agent = the live agent starts: mic on, it greets and listens (no second button needed)
+  $("agentBtn").addEventListener("click", () => {
+    setOpen(true);
+    const first = !$("chat").children.length;
+    if (first) greet();
+    if (!live) startLive(first ? "Hi! I'm listening. Tell me who to give a task to, or ask me anything about your team." : "");
+  });
   $("agentClose").addEventListener("click", () => { setOpen(false); stopLive(); });
   $("agentMin").addEventListener("click", () => { const m = panel.classList.toggle("min"); document.body.classList.toggle("agent-min", m); $("agentMin").textContent = m ? "+" : "–"; });
   function greet() { bubble("ai", "Hi! Tell me who to give a task to, what, and by when. English, हिन्दी or Hinglish.", true); setChips(["Roshan ko kal GST return ka task do", "Assign a task to Neha Singh for tomorrow", "Roshan Kumar ke kitne pending tasks hain?"]); }
@@ -205,14 +211,14 @@
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
   $("liveBtn").addEventListener("click", () => (live ? stopLive() : startLive()));
-  async function startLive() {
+  async function startLive(hello) {
     $("agentNote").textContent = "Connecting the microphone…";
     try {
+      ctx = new AudioContext(); ctx.resume(); // created inside the tap, so the browser lets it run
       const r = await api("/api/voice/token");
       const j = await r.json();
       if (!r.ok) throw new Error(j.detail || "Voice is not available");
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
-      ctx = new AudioContext();
       await ctx.audioWorklet.addModule("/static/voice-worklet.js");
       ws = new WebSocket(j.url);
       ws.binaryType = "arraybuffer";
@@ -233,6 +239,7 @@
       live = true; $("liveBtn").classList.add("on"); $("liveBtn").textContent = "■ Stop";
       $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";
       refreshOrb();
+      if (hello) speak(hello);
     } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
   }
   function stopLive() {
