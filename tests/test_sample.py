@@ -74,7 +74,7 @@ class Api(unittest.TestCase):
         c = TestClient(main.app)
         self.assertEqual(c.get("/healthz").json(), {"ok": True})
         self.assertFalse(c.get("/api/status").json()["ai"])
-        self.assertEqual(len(c.get("/api/meta").json()["people"]), 12)
+        self.assertEqual(len(c.get("/api/meta").json()["people"]), 40)
         self.assertEqual(c.get("/").status_code, 200)
         self.assertEqual(c.get("/api/voice/token").status_code, 503)
         main._llm_override["llm"] = script([[("list_tasks", {"employee_id": 2, "status": "pending"})], "Roshan has some pending."])

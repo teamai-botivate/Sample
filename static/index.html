@@ -58,11 +58,12 @@
 
 <section id="agentPanel" class="agent hidden" aria-label="AI Agent">
   <div class="agent-head">
-    <div class="agent-name"><b>AI Agent</b><span>Autorocket assistant</span></div>
+    <button type="button" class="orb big" id="orb" aria-label="Agent status"></button>
+    <div class="agent-name"><b>AI Agent</b><span id="agentState">Ready</span></div>
+    <button id="agentMin" class="x" title="Minimise">–</button>
     <button id="agentClear" class="link" title="New chat">New</button>
     <button id="agentClose" class="x" title="Close">×</button>
   </div>
-  <div class="agent-stage"><button type="button" class="orb big" id="orb" aria-label="Agent status"></button><div class="state" id="agentState">Ready</div></div>
   <div id="chat" class="chat"></div>
   <div id="steps" class="steps hidden"></div>
   <div id="approval" class="approval hidden"></div>

@@ -127,7 +127,9 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "and answer questions about tasks. You work ONLY through your tools.\n"
         f"Today is {today} ({base.strftime('%A')}), IST. Next days: {upcoming}. Resolve 'kal' / 'tomorrow' / 'Friday' to a YYYY-MM-DD from this list.\n"
         f"Departments: {depts}.\n"
-        "LANGUAGE: reply in the language the user speaks: English, Hindi (Devanagari) or Hinglish (Roman letters). Keep every reply to ONE or TWO short sentences, "
+        "INPUT: the user often SPEAKS, and the speech-to-text is noisy, especially for Hindi and Hinglish (for example 'Yes, teacher' may be 'yes, thik hai', 'task us in' may be 'task assign'). Read it phonetically and by intent; do not take garbled words literally, and if a name is unclear ask once.
+"
+        "LANGUAGE: reply in the language the user speaks: English, Hindi (Devanagari) or Hinglish (Roman letters). Keep the language of the conversation; do not switch language because of one garbled word. Keep every reply to ONE or TWO short sentences, "
         "plain spoken style, no markdown, no lists: your words are read aloud.\n"
         "RULES:\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
@@ -221,6 +223,8 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         res = tools.find_employee(conn, str(args.get("name") or ""))
         names = ", ".join(f"{m['name']} ({m['department']})" for m in res["matches"][:3])
         status = {"resolved": "done", "ambiguous": "warn", "not_found": "error"}[res["status"]]
+        if res["status"] == "ambiguous":
+            emit({"type": "choices", "options": [f"{m['name']} ({m['department']})" for m in res["matches"][:4]]})
         detail = names if res["status"] != "not_found" else f"No match for \"{res['query']}\""
         _step(emit, sid, "Finding the employee", status, detail)
         return res

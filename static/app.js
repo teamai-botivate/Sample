@@ -61,7 +61,7 @@
   // the agent fills the real form, field by field, so the user watches it happen
   async function animateFill(f) {
     openPage("assign");
-    const set = async (el, v) => { el.value = v; el.classList.add("filled"); await wait(380); };
+    const set = async (el, v) => { el.value = v; el.classList.add("filled"); el.scrollIntoView({ block: "nearest", behavior: "smooth" }); await wait(380); };
     clearForm();
     document.querySelectorAll(".filled").forEach((n) => n.classList.remove("filled"));
     F("department").value = f.department_id; fillPeople(f.employee_id);
@@ -78,8 +78,10 @@
   // ── agent panel ──
   const panel = $("agentPanel");
   let busy = false, live = false, speaking = false;
-  $("agentBtn").addEventListener("click", () => { panel.classList.toggle("hidden"); if (!panel.classList.contains("hidden") && !$("chat").children.length) greet(); });
-  $("agentClose").addEventListener("click", () => { panel.classList.add("hidden"); stopLive(); });
+  function setOpen(on) { panel.classList.toggle("hidden", !on); document.body.classList.toggle("agent-open", on); if (on) { panel.classList.remove("min"); document.body.classList.remove("agent-min"); } }
+  $("agentBtn").addEventListener("click", () => { setOpen(true); if (!$("chat").children.length) greet(); });
+  $("agentClose").addEventListener("click", () => { setOpen(false); stopLive(); });
+  $("agentMin").addEventListener("click", () => { const m = panel.classList.toggle("min"); document.body.classList.toggle("agent-min", m); $("agentMin").textContent = m ? "+" : "–"; });
   function greet() { bubble("ai", "Hi! Tell me who to give a task to, what, and by when. English, हिन्दी or Hinglish.", true); setChips(["Roshan ko kal GST return ka task do", "Assign a task to Neha Singh for tomorrow", "Roshan Kumar ke kitne pending tasks hain?"]); }
   function bubble(cls, text) { const d = document.createElement("div"); d.className = "bubble " + cls; d.textContent = text; $("chat").appendChild(d); $("chat").scrollTop = 1e6; }
   function chatClear() { $("chat").innerHTML = ""; $("steps").innerHTML = ""; $("steps").classList.add("hidden"); $("approval").classList.add("hidden"); setChips([]); }
@@ -146,6 +148,7 @@
           const ev = JSON.parse(line);
           if (ev.type === "step") renderStep(ev);
           else if (ev.type === "page") openPage(ev.page);
+          else if (ev.type === "choices") setChips(ev.options);
           else if (ev.type === "fill") fills.push(animateFill(ev.fields));
           else if (ev.type === "approval") await Promise.all(fills), renderApproval(ev.card);
           else if (ev.type === "say") { bubble("ai", ev.text); spoken.push(ev.text); }
@@ -167,10 +170,13 @@
     const token = ++speakToken;
     speaking = true; refreshOrb();
     const parts = text.match(/[^.!?।]+[.!?।]*/g)?.map((s) => s.trim()).filter(Boolean) || [text];
-    const clips = parts.map((p) => fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text: p }) }).then((r) => (r.ok ? r.blob() : null)).catch(() => null));
+    const clip = async (p) => { for (let n = 0; n < 3; n++) { try { const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text: p }) }); if (r.ok) return await r.blob(); } catch {} await wait(400 * (n + 1)); } return null; };
+    const clips = parts.map(clip);
+    let fallback = false; // once one sentence fails, the rest of this reply uses the browser voice (never a random mix inside a reply)
     for (let i = 0; i < parts.length && token === speakToken; i++) {
-      const blob = await clips[i];
+      const blob = fallback ? null : await clips[i];
       if (token !== speakToken) break;
+      if (!blob) fallback = true;
       await (blob ? playBlob(blob) : browserSpeak(parts[i]));
     }
     if (token === speakToken) { speaking = false; refreshOrb(); }

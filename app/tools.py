@@ -28,13 +28,13 @@ def _norm(text: str) -> list[str]:
     return [t for t in re.sub(r"[^\w\s]", " ", (text or "").lower()).split() if t]
 
 
-def _word_score(q: str, name_word: str) -> float:
+def _word_score(q: str, name_word: str, floor: float = 0.8) -> float:
     if q == name_word:
         return 1.0
     if len(q) >= 3 and name_word.startswith(q):
         return 0.9
     ratio = difflib.SequenceMatcher(None, q, name_word).ratio()
-    return ratio if ratio >= 0.8 else 0.0
+    return ratio if ratio >= floor else 0.0
 
 
 def find_employee(conn: sqlite3.Connection, query: str) -> dict[str, Any]:
@@ -57,6 +57,16 @@ def find_employee(conn: sqlite3.Connection, query: str) -> dict[str, Any]:
             parts.append(best)
         if parts:
             scored.append((sum(parts) / len(parts), p))
+    close = False
+    if not scored and q_tokens:
+        # nothing fits every word (speech-to-text often garbles one word): offer the people who fit SOME word, never auto-pick
+        close = True
+        for p in db.people(conn):
+            name_words = _norm(p["name"])
+            best = [max((_word_score(t, w, 0.65) for w in name_words), default=0.0) for t in q_tokens]
+            hit = [b for b in best if b > 0]
+            if hit:
+                scored.append((sum(hit) / len(q_tokens) * 0.7, p))
     scored.sort(key=lambda x: (-x[0], x[1]["name"]))
     matches = [
         {"id": p["id"], "name": p["name"], "department": p["department"], "code": p["code"], "score": round(s, 2)}
@@ -64,6 +74,8 @@ def find_employee(conn: sqlite3.Connection, query: str) -> dict[str, Any]:
     ]
     if not matches:
         return {"status": "not_found", "query": query, "matches": []}
+    if close:
+        return {"status": "ambiguous", "query": query, "matches": matches, "note": "no exact match; these are the closest names, ask the user which one"}
     if len(matches) == 1:
         return {"status": "resolved", "query": query, "matches": matches}
     # two or more fit: only a clearly better match (a full name) is taken, a first name alone stays ambiguous

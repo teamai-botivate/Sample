@@ -7,6 +7,7 @@ holidays and a leave to run into.
 from __future__ import annotations
 
 import os
+import random
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Any
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS audit (
 # The person using the demo (the one who gives tasks)
 CURRENT_USER_ID = 1
 
-DEPARTMENTS = ["Management", "Accounts", "Store", "Sales", "HR", "Operations"]
+DEPARTMENTS = ["Management", "Accounts", "Store", "Sales", "HR", "Operations", "Purchase", "IT", "Logistics"]
 
 # id, name, role, department
 USERS = [
@@ -58,6 +59,45 @@ USERS = [
     (10, "Sunil Patel", "EMPLOYEE", "Store"),
     (11, "Kavita Rao", "EMPLOYEE", "HR"),
     (12, "Rahul Mehta", "EMPLOYEE", "Accounts"),
+    (13, "Sunil Kumar", "EMPLOYEE", "Logistics"),
+    (14, "Anjali Gupta", "EMPLOYEE", "HR"),
+    (15, "Vikram Singh", "MANAGER", "Sales"),
+    (16, "Pooja Yadav", "EMPLOYEE", "Accounts"),
+    (17, "Manoj Tiwari", "EMPLOYEE", "Store"),
+    (18, "Deepak Joshi", "EMPLOYEE", "Purchase"),
+    (19, "Sneha Kapoor", "EMPLOYEE", "Sales"),
+    (20, "Arjun Reddy", "EMPLOYEE", "IT"),
+    (21, "Ritu Agarwal", "EMPLOYEE", "Accounts"),
+    (22, "Sanjay Gupta", "MANAGER", "Operations"),
+    (23, "Nisha Verma", "EMPLOYEE", "HR"),
+    (24, "Karan Malhotra", "EMPLOYEE", "Sales"),
+    (25, "Aman Khan", "EMPLOYEE", "Logistics"),
+    (26, "Pallavi Desai", "EMPLOYEE", "IT"),
+    (27, "Rohit Sharma", "EMPLOYEE", "Operations"),
+    (28, "Divya Iyer", "EMPLOYEE", "Purchase"),
+    (29, "Mohit Bansal", "EMPLOYEE", "Store"),
+    (30, "Swati Mishra", "EMPLOYEE", "Accounts"),
+    (31, "Yogesh Patil", "EMPLOYEE", "Logistics"),
+    (32, "Farhan Ali", "EMPLOYEE", "Sales"),
+    (33, "Isha Saxena", "EMPLOYEE", "HR"),
+    (34, "Gaurav Chauhan", "EMPLOYEE", "Operations"),
+    (35, "Tanvi Shah", "EMPLOYEE", "Purchase"),
+    (36, "Ashok Nair", "EMPLOYEE", "Store"),
+    (37, "Simran Kaur", "EMPLOYEE", "Sales"),
+    (38, "Lokesh Pandey", "EMPLOYEE", "IT"),
+    (39, "Meena Kumari", "EMPLOYEE", "Accounts"),
+    (40, "Vijay Rawat", "EMPLOYEE", "Logistics"),
+]
+
+TASK_POOL = [
+    ("Update daily MIS report", "Fill yesterday's numbers", "daily"), ("Follow up on pending payments", "Call and note the promise date", "weekly"),
+    ("Check vendor invoices", "Match with purchase orders", "weekly"), ("Prepare dispatch plan", "Routes and vehicles for the week", "weekly"),
+    ("Backup the server data", "Verify the restore once", "weekly"), ("Collect attendance regularisation forms", "From all teams", "monthly"),
+    ("Update customer database", "Remove duplicates", "one_time"), ("Verify stock against the system", "Spot check 25 items", "weekly"),
+    ("Prepare monthly sales summary", "Region-wise", "monthly"), ("Renew the software licences", "List the expiring ones", "one_time"),
+    ("Negotiate rates with the top 3 suppliers", "Target 5% reduction", "one_time"), ("Audit the petty cash register", "Match vouchers", "monthly"),
+    ("Schedule interviews for open positions", "Coordinate with managers", "one_time"), ("Clear the courier backlog", "Pending parcels", "one_time"),
+    ("Send payment reminders", "Overdue by more than 15 days", "weekly"), ("Check the CCTV and access logs", "Report anything unusual", "weekly"),
 ]
 
 
@@ -99,6 +139,8 @@ def seed(conn: sqlite3.Connection, today: str | None = None) -> None:
     # Roshan Kumar is on leave the day after tomorrow and the day after; Neha Singh tomorrow
     conn.execute("INSERT INTO leaves(user_id, from_date, to_date, reason) VALUES (2, ?, ?, 'Family function')", (_d(today, 2), _d(today, 3)))
     conn.execute("INSERT INTO leaves(user_id, from_date, to_date, reason) VALUES (7, ?, ?, 'Medical')", (_d(today, 1), _d(today, 1)))
+    conn.execute("INSERT INTO leaves(user_id, from_date, to_date, reason) VALUES (15, ?, ?, 'Personal')", (_d(today, 4), _d(today, 5)))
+    conn.execute("INSERT INTO leaves(user_id, from_date, to_date, reason) VALUES (20, ?, ?, 'Medical')", (_d(today, 1), _d(today, 2)))
     stamp = f"{today}T09:00:00"
     sample = [
         ("Prepare GST return for last month", "Collect purchase and sales registers", 2, 2, -2, "pending", "monthly"),
@@ -114,6 +156,13 @@ def seed(conn: sqlite3.Connection, today: str | None = None) -> None:
         ("File TDS challan", "Payment and challan upload", 12, 2, 3, "pending", "monthly"),
         ("Collect GST challans from branches", "From every branch office", 2, 2, -5, "done", "one_time"),
     ]
+    rnd = random.Random(7)  # fixed seed: the same dummy data every time
+    for uid in range(2, 41):
+        for _ in range(rnd.choice((1, 2, 2))):
+            title, desc, freq = rnd.choice(TASK_POOL)
+            off = rnd.randint(-6, 12)
+            status = "done" if off < -3 and rnd.random() < 0.5 else ("overdue" if off < 0 else "pending")
+            sample.append((title, desc, uid, 0, off, status, freq))
     dept_of_user = {uid: dept_id[dept] for uid, _, _, dept in USERS}
     for n, (title, desc, assignee, _unused, off, status, freq) in enumerate(sample, start=1):
         conn.execute(
