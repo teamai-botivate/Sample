@@ -1,0 +1,94 @@
+import asyncio, json, os, sys, unittest, tempfile
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "t.db")
+os.environ["OPENAI_API_KEY"] = ""
+os.environ["DEMO_PASSCODE"] = ""
+from datetime import datetime, timedelta
+from app import agent, config, db, tools
+from app import main
+from fastapi.testclient import TestClient
+
+def plus(n): return (datetime.strptime(config.today_ist(), "%Y-%m-%d") + timedelta(days=n)).strftime("%Y-%m-%d")
+
+def script(steps):
+    """fake model: each item is a list of (tool, args) or a plain string"""
+    it = iter(steps)
+    async def llm(messages, tool_defs):
+        s = next(it)
+        if isinstance(s, str): return {"role": "assistant", "content": s}
+        return {"role": "assistant", "content": None, "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(s)]}
+    return llm
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        self.c = db.connect(":memory:"); db.seed(self.c)
+    def test_names(self):
+        self.assertEqual(tools.find_employee(self.c, "Roshan")["status"], "ambiguous")
+        r = tools.find_employee(self.c, "Roshan Kumar"); self.assertEqual((r["status"], r["matches"][0]["id"]), ("resolved", 2))
+        self.assertEqual(tools.find_employee(self.c, "Zzzz Qqq")["status"], "not_found")
+        self.assertEqual(tools.find_employee(self.c, "Roshan Accounts")["matches"][0]["id"], 2)
+    def test_leave_blocks(self):
+        self.assertIsNotNone(tools.blocking_reason(self.c, 2, plus(2)))
+        self.assertIsNotNone(tools.blocking_reason(self.c, 2, plus(-1)))
+        a = tools.check_availability(self.c, 2, plus(2)); self.assertFalse(a["available"]); self.assertIn("next_free_date", a)
+    def test_validate_and_create(self):
+        free = tools.check_availability(self.c, 2, plus(2))["next_free_date"]
+        v = tools.validate_task(self.c, {"title": "X", "employee_id": 2, "due_date": plus(2)}); self.assertFalse(v["ok"])
+        v = tools.validate_task(self.c, {"title": "X", "employee_id": 999, "due_date": free}); self.assertIn("employee", v["missing"])
+        before = len(db.tasks(self.c))
+        r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": plus(2)}, "t"); self.assertFalse(r["ok"]); self.assertEqual(len(db.tasks(self.c)), before)
+        r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": free}, "t"); self.assertTrue(r["ok"]); self.assertEqual(len(db.tasks(self.c)), before + 1)
+
+class Agent(unittest.TestCase):
+    def setUp(self):
+        self.c = db.connect(":memory:"); db.seed(self.c); self.s = agent.Session("s"); self.ev = []
+    def run_(self, text, steps):
+        asyncio.run(agent.run_turn(self.c, self.s, text, self.ev.append, script(steps)))
+    def test_full_flow_needs_two_turns(self):
+        d = plus(1) if datetime.strptime(plus(1), "%Y-%m-%d").weekday() != 6 else plus(2)
+        self.run_("Roshan Kumar ko kal task", [[("find_employee", {"name": "Roshan Kumar"})], [("prepare_task", {"title": "GST", "employee_id": 2, "due_date": plus(-0) if False else d})], "Confirm?"])
+        types = [e["type"] for e in self.ev]
+        self.assertIn("fill", types); self.assertIn("approval", types)
+        self.assertEqual(db.tasks(self.c, assignee_id=2, status="pending", limit=50)[0]["title"] != "GST", True)
+        # same-turn confirm is refused
+        self.run_("ok", [[("confirm_task", {})], "x"])
+        # (turn 2 > presented turn 1, so this one is allowed)
+        self.assertIn("created", [e["type"] for e in self.ev])
+        self.assertEqual(db.tasks(self.c)[0]["title"], "GST")
+    def test_confirm_in_same_turn_refused(self):
+        d = plus(4)
+        self.run_("x", [[("prepare_task", {"title": "GST", "employee_id": 6, "due_date": d}), ("confirm_task", {})], "ok"])
+        self.assertNotIn("created", [e["type"] for e in self.ev])
+        self.assertEqual(len([t for t in db.tasks(self.c) if t["title"] == "GST"]), 0)
+    def test_blocked_day_never_created(self):
+        self.run_("x", [[("prepare_task", {"title": "T", "employee_id": 2, "due_date": plus(2)})], "blocked"])
+        self.run_("yes", [[("confirm_task", {})], "no"])
+        self.assertEqual(len([t for t in db.tasks(self.c) if t["title"] == "T"]), 0)
+    def test_error_surfaces(self):
+        async def bad(m, t): raise agent.LLMError("auth", "bad key")
+        asyncio.run(agent.run_turn(self.c, self.s, "hi", self.ev.append, bad))
+        self.assertEqual(self.ev[-1]["type"], "error")
+
+class Api(unittest.TestCase):
+    def test_endpoints(self):
+        c = TestClient(main.app)
+        self.assertEqual(c.get("/healthz").json(), {"ok": True})
+        self.assertFalse(c.get("/api/status").json()["ai"])
+        self.assertEqual(len(c.get("/api/meta").json()["people"]), 12)
+        self.assertEqual(c.get("/").status_code, 200)
+        self.assertEqual(c.get("/api/voice/token").status_code, 503)
+        main._llm_override["llm"] = script([[("list_tasks", {"employee_id": 2, "status": "pending"})], "Roshan has some pending."])
+        r = c.post("/api/agent/message", json={"text": "pending?"}, headers={"X-Session": "a"})
+        evs = [json.loads(l[6:]) for l in r.text.split("\n\n") if l.startswith("data: ")]
+        self.assertEqual(evs[-1]["type"], "done"); self.assertIn("say", [e["type"] for e in evs])
+        main._llm_override["llm"] = None
+        r = c.post("/api/agent/message", json={"text": "hi"}, headers={"X-Session": "b"})
+        self.assertIn("error", r.text)
+        self.assertEqual(c.post("/api/agent/confirm", headers={"X-Session": "b"}).status_code, 422)
+        free = tools.check_availability(main._conn, 3, plus(1))
+        d = plus(1) if free["available"] else free["next_free_date"]
+        r = c.post("/api/tasks", json={"title": "Manual", "employee_id": 3, "due_date": d}); self.assertEqual(r.status_code, 200)
+        self.assertEqual(c.post("/api/tasks", json={"title": "M", "employee_id": 2, "due_date": plus(2)}).status_code, 422)
+
+if __name__ == "__main__":
+    unittest.main()

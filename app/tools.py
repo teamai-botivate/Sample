@@ -1,0 +1,231 @@
+"""The agent's tools. Plain functions on the database: the AI model never touches the database, it can only call these, and they
+validate everything (the model is not trusted: ids are checked, dates are checked, a blocked day stays blocked).
+
+Same rules as the production "Delegate by voice": people are matched by CODE (not by the model), a department word is not a name,
+a bare first name that fits two people stays ambiguous, past dates / weekly off / holidays / leave block the assignment.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+import sqlite3
+from datetime import datetime, timedelta
+from typing import Any
+
+from . import config, db
+
+WEEKLY_OFF = 6  # Sunday (Monday = 0)
+FREQUENCIES = ("one_time", "daily", "weekly", "monthly")
+PAGES = ("assign", "tasks")
+
+_STOP = {
+    "ko", "ka", "ki", "ke", "to", "the", "for", "assign", "task", "give", "do", "se", "wala", "wale", "wali", "ji", "sir", "madam",
+    "mr", "mrs", "ms", "a", "an", "and", "aur", "bolo", "kar", "karo", "dena", "de",
+}
+
+
+def _norm(text: str) -> list[str]:
+    return [t for t in re.sub(r"[^\w\s]", " ", (text or "").lower()).split() if t]
+
+
+def _word_score(q: str, name_word: str) -> float:
+    if q == name_word:
+        return 1.0
+    if len(q) >= 3 and name_word.startswith(q):
+        return 0.9
+    ratio = difflib.SequenceMatcher(None, q, name_word).ratio()
+    return ratio if ratio >= 0.8 else 0.0
+
+
+def find_employee(conn: sqlite3.Connection, query: str) -> dict[str, Any]:
+    """Who does the user mean? status: resolved / ambiguous / not_found (+ the candidates)."""
+    q_tokens = [t for t in _norm(query) if t not in _STOP]
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for p in db.people(conn):
+        name_words = _norm(p["name"])
+        dept_words = _norm(p["department"])
+        # a spoken word that is a department word of the person (and not one of their name words) is not a name: "Roshan Accounts"
+        qt = [t for t in q_tokens if not (t in dept_words and t not in name_words)]
+        if not qt:
+            continue
+        parts = []
+        for t in qt:
+            best = max((_word_score(t, w) for w in name_words), default=0.0)
+            if best == 0.0:
+                parts = []
+                break
+            parts.append(best)
+        if parts:
+            scored.append((sum(parts) / len(parts), p))
+    scored.sort(key=lambda x: (-x[0], x[1]["name"]))
+    matches = [
+        {"id": p["id"], "name": p["name"], "department": p["department"], "code": p["code"], "score": round(s, 2)}
+        for s, p in scored[:5]
+    ]
+    if not matches:
+        return {"status": "not_found", "query": query, "matches": []}
+    if len(matches) == 1:
+        return {"status": "resolved", "query": query, "matches": matches}
+    # two or more fit: only a clearly better match (a full name) is taken, a first name alone stays ambiguous
+    if matches[0]["score"] >= 0.99 and matches[0]["score"] - matches[1]["score"] >= 0.15 and len(q_tokens) >= 2:
+        return {"status": "resolved", "query": query, "matches": matches[:1]}
+    return {"status": "ambiguous", "query": query, "matches": matches}
+
+
+def _is_date(value: Any) -> bool:
+    try:
+        datetime.strptime(str(value), "%Y-%m-%d")
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _is_time(value: Any) -> bool:
+    return bool(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value or "")))
+
+
+def day_label(date: str) -> str:
+    d = datetime.strptime(date, "%Y-%m-%d")
+    return d.strftime("%a, %d %b")
+
+
+def blocking_reason(conn: sqlite3.Connection, user_id: int, date: str) -> str | None:
+    today = config.today_ist()
+    if date < today:
+        return "That date is in the past."
+    d = datetime.strptime(date, "%Y-%m-%d")
+    if d.weekday() == WEEKLY_OFF:
+        return f"{day_label(date)} is the weekly off (Sunday)."
+    h = conn.execute("SELECT name FROM holidays WHERE date = ?", (date,)).fetchone()
+    if h:
+        return f"{day_label(date)} is a company holiday ({h['name']})."
+    leave = conn.execute("SELECT reason FROM leaves WHERE user_id = ? AND ? BETWEEN from_date AND to_date", (user_id, date)).fetchone()
+    if leave:
+        who = conn.execute("SELECT name FROM users WHERE id = ?", (user_id,)).fetchone()
+        return f"{who['name'] if who else 'The employee'} is on leave on {day_label(date)}."
+    return None
+
+
+def next_free_date(conn: sqlite3.Connection, user_id: int, start: str) -> str | None:
+    d = datetime.strptime(start, "%Y-%m-%d")
+    for i in range(1, 31):
+        cand = (d + timedelta(days=i)).strftime("%Y-%m-%d")
+        if blocking_reason(conn, user_id, cand) is None:
+            return cand
+    return None
+
+
+def check_availability(conn: sqlite3.Connection, employee_id: int, date: str) -> dict[str, Any]:
+    if not _is_date(date):
+        return {"ok": False, "error": "date must look like 2026-12-14"}
+    user = conn.execute("SELECT id, name FROM users WHERE id = ?", (employee_id,)).fetchone()
+    if not user:
+        return {"ok": False, "error": "unknown employee_id"}
+    reason = blocking_reason(conn, employee_id, date)
+    load = conn.execute(
+        "SELECT COUNT(*) AS n FROM tasks WHERE assignee_id = ? AND due_date = ? AND status != 'done'", (employee_id, date)
+    ).fetchone()["n"]
+    out: dict[str, Any] = {"ok": True, "employee": user["name"], "date": date, "available": reason is None, "tasks_that_day": load}
+    if reason:
+        out["blocked_because"] = reason
+        nxt = next_free_date(conn, employee_id, date)
+        if nxt:
+            out["next_free_date"] = nxt
+            out["next_free_label"] = day_label(nxt)
+    return out
+
+
+def list_tasks(conn: sqlite3.Connection, employee_id: int | None = None, status: str | None = None) -> dict[str, Any]:
+    if status not in (None, "pending", "overdue", "done"):
+        return {"ok": False, "error": "status must be pending, overdue or done"}
+    items = db.tasks(conn, assignee_id=employee_id, status=status, limit=15)
+    return {
+        "ok": True,
+        "count": len(items),
+        "tasks": [
+            {"code": t["code"], "title": t["title"], "assignee": t["assignee"], "due": t["due_date"], "status": t["status"]}
+            for t in items
+        ],
+    }
+
+
+def validate_task(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, Any]:
+    """Checks a proposed task. Returns {ok, draft, missing, conflicts, warnings}. Nothing is written."""
+    title = str(args.get("title") or "").strip()[:200]
+    desc = str(args.get("description") or "").strip()[:500]
+    freq = str(args.get("frequency") or "one_time").lower()
+    time = str(args.get("due_time") or "09:00")
+    date = args.get("due_date")
+    missing: list[str] = []
+    user = None
+    try:
+        user = conn.execute(
+            "SELECT u.id, u.name, u.department_id, d.name AS department FROM users u JOIN departments d ON d.id = u.department_id WHERE u.id = ?",
+            (int(args.get("employee_id")),),
+        ).fetchone()
+    except (TypeError, ValueError):
+        user = None
+    if not title:
+        missing.append("title")
+    if not user:
+        missing.append("employee")
+    if not _is_date(date):
+        missing.append("due_date")
+    if not desc:
+        desc = title  # a description is not asked for in this demo: the title stands in for it
+    if freq not in FREQUENCIES:
+        freq = "one_time"
+    if not _is_time(time):
+        time = "09:00"
+    conflicts: list[str] = []
+    warnings: list[str] = []
+    if user and _is_date(date):
+        reason = blocking_reason(conn, user["id"], str(date))
+        if reason:
+            conflicts.append(reason)
+        dup = conn.execute(
+            "SELECT code FROM tasks WHERE assignee_id = ? AND lower(title) = lower(?) AND status != 'done'", (user["id"], title)
+        ).fetchone()
+        if dup:
+            warnings.append(f"{user['name']} already has an open task with the same title ({dup['code']}).")
+    draft = None
+    if user and title and _is_date(date):
+        draft = {
+            "title": title,
+            "description": desc,
+            "employee_id": user["id"],
+            "employee": user["name"],
+            "department_id": user["department_id"],
+            "department": user["department"],
+            "due_date": str(date),
+            "due_label": day_label(str(date)),
+            "due_time": time,
+            "frequency": freq,
+        }
+    return {"ok": not missing and not conflicts, "draft": draft, "missing": missing, "conflicts": conflicts, "warnings": warnings}
+
+
+def create_task(conn: sqlite3.Connection, draft: dict[str, Any], via: str, actor: str = "Prabhat Admin") -> dict[str, Any]:
+    """Creates the task (only called after the user confirmed). The draft is validated again; the answer is read back from the database."""
+    check = validate_task(conn, draft)
+    if not check["ok"] or not check["draft"]:
+        return {"ok": False, "error": "; ".join(check["conflicts"] or [f"missing: {', '.join(check['missing'])}"])}
+    d = check["draft"]
+    cur = conn.execute(
+        "INSERT INTO tasks(title, description, assignee_id, department_id, given_by_id, due_date, due_time, frequency, status, created_at, created_via)"
+        " VALUES (?,?,?,?,?,?,?,?, 'pending', ?, ?)",
+        (d["title"], d["description"], d["employee_id"], d["department_id"], db.CURRENT_USER_ID, d["due_date"], d["due_time"], d["frequency"],
+         config.now_ist().isoformat(timespec="seconds"), via),
+    )
+    task_id = cur.lastrowid
+    conn.execute("UPDATE tasks SET code = ? WHERE id = ?", (f"T-{task_id:04d}", task_id))
+    conn.execute(
+        "INSERT INTO notifications(user_id, text, created_at) VALUES (?,?,?)",
+        (d["employee_id"], f"New task: {d['title']} (due {d['due_label']})", config.now_ist().isoformat(timespec="seconds")),
+    )
+    conn.commit()
+    db.audit(conn, actor, f"task.create.{via}", f"{d['title']} -> {d['employee']} due {d['due_date']}")
+    row = db.rows(conn, "SELECT t.code, t.title, t.due_date, t.due_time, t.frequency, t.status, u.name AS assignee, dpt.name AS department "
+                        "FROM tasks t JOIN users u ON u.id = t.assignee_id JOIN departments dpt ON dpt.id = t.department_id WHERE t.id = ?", (task_id,))
+    notified = conn.execute("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?", (d["employee_id"],)).fetchone()["n"] > 0
+    return {"ok": True, "task": row[0] if row else None, "notified": notified}

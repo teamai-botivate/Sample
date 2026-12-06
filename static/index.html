@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autorocket — AI Agent sample</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="lock" class="lock hidden">
+  <form id="lockForm" class="lock-card">
+    <h2>Autorocket demo</h2>
+    <p>Enter the demo passcode</p>
+    <input id="passcode" type="password" autocomplete="off" placeholder="Passcode">
+    <button class="btn primary" type="submit">Open</button>
+    <div id="lockErr" class="err"></div>
+  </form>
+</div>
+
+<aside class="side">
+  <div class="brand"><span class="logo">A</span> Autorocket</div>
+  <nav>
+    <a href="#" data-page="assign" class="active">Assign Task</a>
+    <a href="#" data-page="tasks">All Tasks</a>
+  </nav>
+  <div class="side-foot">
+    <span class="tag">Sample · dummy data</span>
+    <button id="resetBtn" class="link">Reset demo data</button>
+  </div>
+</aside>
+
+<main class="main">
+  <header class="top">
+    <div id="pageTitle" class="title">Assign Task</div>
+    <div class="who"><span class="avatar">P</span> Prabhat Admin</div>
+  </header>
+
+  <section id="page-assign" class="page">
+    <div class="grid">
+      <form id="taskForm" class="card" autocomplete="off">
+        <h3>New task</h3>
+        <label>Department<select id="f_department"></select></label>
+        <label>Assign to<select id="f_employee"></select></label>
+        <label>Task title<input id="f_title" placeholder="What needs to be done?"></label>
+        <label>Description<textarea id="f_description" rows="2" placeholder="Optional"></textarea></label>
+        <div class="row">
+          <label>Due date<input id="f_due_date" type="date"></label>
+          <label>Time<input id="f_due_time" type="time" value="09:00"></label>
+          <label>Repeats<select id="f_frequency"></select></label>
+        </div>
+        <div id="formMsg" class="msg"></div>
+        <button class="btn primary" type="submit">Assign task</button>
+        <p class="hint">Or just tell the AI Agent (bottom right): “Roshan Kumar ko kal GST return ka task do”.</p>
+      </form>
+      <div class="card">
+        <h3>Recently assigned</h3>
+        <div id="recent"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="page-tasks" class="page hidden">
+    <div class="card"><table class="tbl"><thead><tr><th>ID</th><th>Task</th><th>Assigned to</th><th>Department</th><th>Due</th><th>Repeats</th><th>Status</th><th>By</th></tr></thead><tbody id="taskRows"></tbody></table></div>
+  </section>
+</main>
+
+<button id="agentBtn" class="agent-launch" title="AI Agent"><span class="orb mini"></span><span>AI Agent</span></button>
+
+<section id="agentPanel" class="agent hidden" aria-label="AI Agent">
+  <div class="agent-head">
+    <div class="agent-name"><b>AI Agent</b><span>Autorocket assistant</span></div>
+    <button id="agentClear" class="link" title="New chat">New</button>
+    <button id="agentClose" class="x" title="Close">×</button>
+  </div>
+  <div class="agent-stage"><button type="button" class="orb big" id="orb" aria-label="Agent status"></button><div class="state" id="agentState">Ready</div></div>
+  <div id="chat" class="chat"></div>
+  <div id="steps" class="steps hidden"></div>
+  <div id="approval" class="approval hidden"></div>
+  <div id="chips" class="chips"></div>
+  <form id="agentForm" class="agent-input">
+    <button type="button" id="liveBtn" class="live" title="Talk live">🎙 Live</button>
+    <input id="agentText" placeholder="Type or talk… (English / हिन्दी / Hinglish)" autocomplete="off">
+    <button class="btn primary" type="submit">Send</button>
+  </form>
+  <div id="agentNote" class="note"></div>
+</section>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

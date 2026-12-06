@@ -1,0 +1,236 @@
+"""Autorocket AI Agent sample: FastAPI app (API + the static demo UI). Run: uvicorn app.main:app"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import time
+from collections import OrderedDict, defaultdict, deque
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import agent, config, db, tools, voice
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "static"
+MAX_SESSIONS = 200
+
+app = FastAPI(title="Autorocket AI Agent sample", docs_url=None, redoc_url=None, openapi_url=None)
+_conn = db.connect()
+db.init(_conn)
+_sessions: "OrderedDict[str, agent.Session]" = OrderedDict()
+_minute: dict[str, deque] = defaultdict(deque)
+_day: dict[str, int] = defaultdict(int)
+_day_key = {"d": config.today_ist()}
+_llm_override: dict[str, Any] = {"llm": None}  # tests put a fake model here
+
+
+def _cookie_value() -> str:
+    return hmac.new(b"autorocket-sample", config.DEMO_PASSCODE().encode(), hashlib.sha256).hexdigest()
+
+
+def gate(request: Request) -> None:
+    if config.DEMO_PASSCODE() and not hmac.compare_digest(request.cookies.get("demo", ""), _cookie_value()):
+        raise HTTPException(401, "passcode required")
+
+
+def _ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    return (fwd.split(",")[0].strip() or (request.client.host if request.client else "?"))
+
+
+def limit(request: Request, bucket: str, per_day: int, per_minute: int | None = None) -> None:
+    if _day_key["d"] != config.today_ist():
+        _day.clear()
+        _day_key["d"] = config.today_ist()
+    ip = _ip(request)
+    key = f"{bucket}:{ip}"
+    if per_minute:
+        q = _minute[key]
+        now = time.time()
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= per_minute:
+            raise HTTPException(429, "Too many requests, please slow down.")
+        q.append(now)
+    _day[key] += 1
+    if _day[key] > per_day:
+        raise HTTPException(429, "The daily demo limit is reached. Please try again tomorrow.")
+
+
+def session_for(x_session: str = Header(default="")) -> agent.Session:
+    sid = (x_session or "")[:64] or "anonymous"
+    s = _sessions.get(sid)
+    if s is None:
+        s = agent.Session(id=sid)
+        _sessions[sid] = s
+        while len(_sessions) > MAX_SESSIONS:
+            _sessions.popitem(last=False)
+    _sessions.move_to_end(sid)
+    return s
+
+
+@app.get("/healthz")
+def healthz() -> dict[str, bool]:
+    return {"ok": True}
+
+
+@app.post("/api/login")
+async def login(request: Request, response: Response) -> dict[str, bool]:
+    body = await request.json()
+    code = config.DEMO_PASSCODE()
+    if code and not hmac.compare_digest(str(body.get("passcode", "")), code):
+        raise HTTPException(401, "wrong passcode")
+    response.set_cookie("demo", _cookie_value() if code else "", httponly=True, samesite="lax", max_age=86400)
+    return {"ok": True}
+
+
+@app.get("/api/status")
+def status(request: Request) -> dict[str, Any]:
+    authed = True
+    if config.DEMO_PASSCODE():
+        authed = hmac.compare_digest(request.cookies.get("demo", ""), _cookie_value())
+    return {
+        "needs_passcode": bool(config.DEMO_PASSCODE()), "authed": authed,
+        "ai": bool(config.OPENAI_API_KEY()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
+        "model": config.OPENAI_MODEL(), "today": config.today_ist(),
+    }
+
+
+@app.get("/api/meta", dependencies=[Depends(gate)])
+def meta() -> dict[str, Any]:
+    return {"people": db.people(_conn), "departments": db.departments(_conn), "frequencies": list(tools.FREQUENCIES), "today": config.today_ist(),
+            "holidays": db.rows(_conn, "SELECT date, name FROM holidays ORDER BY date"),
+            "leaves": db.rows(_conn, "SELECT u.name, l.from_date, l.to_date FROM leaves l JOIN users u ON u.id = l.user_id")}
+
+
+@app.get("/api/tasks", dependencies=[Depends(gate)])
+def get_tasks(employee_id: int | None = None, status: str | None = None) -> dict[str, Any]:
+    return {"tasks": db.tasks(_conn, employee_id, status if status in ("pending", "overdue", "done") else None, 100)}
+
+
+@app.post("/api/tasks", dependencies=[Depends(gate)])
+async def post_task(request: Request) -> dict[str, Any]:
+    limit(request, "manual", 200)
+    body = await request.json()
+    check = tools.validate_task(_conn, body)
+    if not check["ok"]:
+        raise HTTPException(422, "; ".join(check["conflicts"] or [f"missing: {', '.join(check['missing'])}"]))
+    res = tools.create_task(_conn, check["draft"], "manual")
+    if not res["ok"]:
+        raise HTTPException(422, res["error"])
+    return res
+
+
+@app.post("/api/reset", dependencies=[Depends(gate)])
+def reset(request: Request) -> dict[str, bool]:
+    limit(request, "reset", 20)
+    db.seed(_conn)
+    _sessions.clear()
+    return {"ok": True}
+
+
+@app.get("/api/voice/token", dependencies=[Depends(gate)])
+async def voice_token(request: Request) -> dict[str, Any]:
+    limit(request, "voice", config.MAX_TOKENS_PER_DAY())
+    res = await voice.make_session(_conn)
+    if not res["ok"]:
+        raise HTTPException(503, res["error"])
+    return res
+
+
+@app.post("/api/agent/message", dependencies=[Depends(gate)])
+async def agent_message(request: Request, session: agent.Session = Depends(session_for)) -> StreamingResponse:
+    limit(request, "agent", config.MAX_AGENT_CALLS_PER_DAY(), config.MAX_AGENT_CALLS_PER_MINUTE())
+    body = await request.json()
+    text = str(body.get("text") or "")
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def worker() -> None:
+        async with session.lock:
+            try:
+                await agent.run_turn(_conn, session, text, queue.put_nowait, _llm_override["llm"])
+            except Exception:  # never leave the screen hanging
+                queue.put_nowait({"type": "error", "kind": "other", "message": "Something went wrong. Please try again."})
+            finally:
+                queue.put_nowait({"type": "done"})
+
+    task = asyncio.create_task(worker())
+
+    async def stream():
+        try:
+            while True:
+                ev = await queue.get()
+                yield f"data: {json.dumps(ev, default=str)}\n\n"
+                if ev.get("type") == "done":
+                    break
+        finally:
+            if not task.done():
+                await task
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/agent/confirm", dependencies=[Depends(gate)])
+async def agent_confirm(session: agent.Session = Depends(session_for)) -> dict[str, Any]:
+    async with session.lock:
+        events: list[dict[str, Any]] = []
+        res = agent.create_now(_conn, session, "agent-click", events.append)
+        if not res["ok"]:
+            raise HTTPException(422, res["error"])
+        session.messages.append({"role": "user", "content": "[The user pressed Confirm. The task was created.]"})
+        session.messages.append({"role": "assistant", "content": "Done, the task is created."})
+        return res
+
+
+@app.post("/api/agent/cancel", dependencies=[Depends(gate)])
+async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
+    async with session.lock:
+        session.draft = None
+        session.presented_turn = None
+    return {"ok": True}
+
+
+@app.post("/api/agent/reset", dependencies=[Depends(gate)])
+async def agent_reset(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
+    async with session.lock:
+        session.messages.clear()
+        session.draft = None
+        session.presented_turn = None
+        session.turn = 0
+    return {"ok": True}
+
+
+@app.post("/api/tts", dependencies=[Depends(gate)])
+async def tts(request: Request) -> Response:
+    limit(request, "tts", config.MAX_TTS_PER_DAY())
+    key = config.OPENAI_API_KEY()
+    if not key:
+        raise HTTPException(503, "no key")
+    body = await request.json()
+    text = str(body.get("text") or "").strip()[:400]
+    if not text:
+        raise HTTPException(400, "empty")
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(f"{config.OPENAI_BASE_URL()}/audio/speech", headers={"Authorization": f"Bearer {key}"},
+                                  json={"model": config.OPENAI_TTS_MODEL(), "voice": config.OPENAI_TTS_VOICE(), "input": text, "response_format": "mp3"})
+    except httpx.HTTPError:
+        raise HTTPException(502, "tts unreachable")
+    if r.status_code != 200:
+        raise HTTPException(502, "tts failed")
+    return Response(r.content, media_type="audio/mpeg")
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")

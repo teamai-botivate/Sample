@@ -1,0 +1,61 @@
+"""Settings, all from environment variables (see .env.example). Nothing secret is ever written in code."""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        v = int(env(name, str(default)))
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def load_dotenv(path: str = ".env") -> None:
+    """Tiny .env reader for local runs (Render sets real environment variables). Existing variables win."""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+load_dotenv()
+
+OPENAI_API_KEY = lambda: env("OPENAI_API_KEY")                 # noqa: E731  (read at call time: tests and Render can change it)
+ASSEMBLYAI_API_KEY = lambda: env("ASSEMBLYAI_API_KEY")         # noqa: E731
+OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-4o-mini")      # noqa: E731
+OPENAI_TTS_MODEL = lambda: env("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")  # noqa: E731
+OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "coral")    # noqa: E731
+OPENAI_BASE_URL = lambda: env("OPENAI_BASE_URL", "https://api.openai.com/v1")  # noqa: E731
+ASSEMBLYAI_TOKEN_URL = lambda: env("ASSEMBLYAI_TOKEN_URL", "https://streaming.assemblyai.com/v3/token")  # noqa: E731
+ASSEMBLYAI_WS_URL = lambda: env("ASSEMBLYAI_WS_URL", "wss://streaming.assemblyai.com/v3/ws")  # noqa: E731
+SPEECH_MODEL = lambda: env("ASSEMBLYAI_SPEECH_MODEL", "universal-3-6-pro")  # noqa: E731
+DB_PATH = lambda: env("DB_PATH", os.path.join("data", "sample.db"))  # noqa: E731
+DEMO_PASSCODE = lambda: env("DEMO_PASSCODE")                   # noqa: E731  (empty = no gate, local use)
+
+# Cost guards for a public demo URL
+MAX_AGENT_CALLS_PER_DAY = lambda: env_int("MAX_AGENT_CALLS_PER_DAY", 300)   # noqa: E731
+MAX_AGENT_CALLS_PER_MINUTE = lambda: env_int("MAX_AGENT_CALLS_PER_MINUTE", 20)  # noqa: E731
+MAX_TTS_PER_DAY = lambda: env_int("MAX_TTS_PER_DAY", 600)      # noqa: E731
+MAX_TOKENS_PER_DAY = lambda: env_int("MAX_VOICE_TOKENS_PER_DAY", 100)  # noqa: E731
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def today_ist() -> str:
+    return now_ist().strftime("%Y-%m-%d")
