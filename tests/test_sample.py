@@ -35,9 +35,9 @@ class Tools(unittest.TestCase):
         free = tools.check_availability(self.c, 2, plus(2))["next_free_date"]
         v = tools.validate_task(self.c, {"title": "X", "employee_id": 2, "due_date": plus(2)}); self.assertFalse(v["ok"])
         v = tools.validate_task(self.c, {"title": "X", "employee_id": 999, "due_date": free}); self.assertIn("employee", v["missing"])
-        before = len(db.tasks(self.c))
-        r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": plus(2)}, "t"); self.assertFalse(r["ok"]); self.assertEqual(len(db.tasks(self.c)), before)
-        r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": free}, "t"); self.assertTrue(r["ok"]); self.assertEqual(len(db.tasks(self.c)), before + 1)
+        before = len(db.tasks(self.c, limit=999))
+        r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": plus(2)}, "t"); self.assertFalse(r["ok"]); self.assertEqual(len(db.tasks(self.c, limit=999)), before)
+        r = tools.create_task(self.c, {"title": "Prep", "employee_id": 2, "due_date": free}, "t"); self.assertTrue(r["ok"]); self.assertEqual(len(db.tasks(self.c, limit=999)), before + 1)
 
 class Agent(unittest.TestCase):
     def setUp(self):
@@ -59,11 +59,11 @@ class Agent(unittest.TestCase):
         d = plus(4)
         self.run_("x", [[("prepare_task", {"title": "GST", "employee_id": 6, "due_date": d}), ("confirm_task", {})], "ok"])
         self.assertNotIn("created", [e["type"] for e in self.ev])
-        self.assertEqual(len([t for t in db.tasks(self.c) if t["title"] == "GST"]), 0)
+        self.assertEqual(len([t for t in db.tasks(self.c, limit=999) if t["title"] == "GST"]), 0)
     def test_blocked_day_never_created(self):
         self.run_("x", [[("prepare_task", {"title": "T", "employee_id": 2, "due_date": plus(2)})], "blocked"])
         self.run_("yes", [[("confirm_task", {})], "no"])
-        self.assertEqual(len([t for t in db.tasks(self.c) if t["title"] == "T"]), 0)
+        self.assertEqual(len([t for t in db.tasks(self.c, limit=999) if t["title"] == "T"]), 0)
     def test_error_surfaces(self):
         async def bad(m, t): raise agent.LLMError("auth", "bad key")
         asyncio.run(agent.run_turn(self.c, self.s, "hi", self.ev.append, bad))

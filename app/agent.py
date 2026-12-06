@@ -127,8 +127,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "and answer questions about tasks. You work ONLY through your tools.\n"
         f"Today is {today} ({base.strftime('%A')}), IST. Next days: {upcoming}. Resolve 'kal' / 'tomorrow' / 'Friday' to a YYYY-MM-DD from this list.\n"
         f"Departments: {depts}.\n"
-        "INPUT: the user often SPEAKS, and the speech-to-text is noisy, especially for Hindi and Hinglish (for example 'Yes, teacher' may be 'yes, thik hai', 'task us in' may be 'task assign'). Read it phonetically and by intent; do not take garbled words literally, and if a name is unclear ask once.
-"
+        "INPUT: the user often SPEAKS, and the speech-to-text is noisy, especially for Hindi and Hinglish (for example 'Yes, teacher' may be 'yes, thik hai', 'task us in' may be 'task assign'). Read it phonetically and by intent; do not take garbled words literally, and if a name is unclear ask once.\n"
         "LANGUAGE: reply in the language the user speaks: English, Hindi (Devanagari) or Hinglish (Roman letters). Keep the language of the conversation; do not switch language because of one garbled word. Keep every reply to ONE or TWO short sentences, "
         "plain spoken style, no markdown, no lists: your words are read aloud.\n"
         "RULES:\n"
