@@ -192,10 +192,14 @@ async def tts(request: Request) -> Response:
     text = str(body.get("text") or "").strip()[:400]
     if not text:
         raise HTTPException(400, "empty")
+    payload = {"model": config.OPENAI_TTS_MODEL(), "voice": config.OPENAI_TTS_VOICE(), "input": text, "response_format": "mp3"}
+    if payload["model"].startswith("gpt-4o"):
+        # the same calm voice for every sentence and language (without this the model may vary its voice between clips)
+        payload["instructions"] = "Speak as one consistent, calm, friendly female assistant with a clear Indian accent. Same voice, pace and tone in every sentence. Speak Hindi and English naturally."
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.post(f"{config.OPENAI_BASE_URL()}/audio/speech", headers={"Authorization": f"Bearer {key}"},
-                                  json={"model": config.OPENAI_TTS_MODEL(), "voice": config.OPENAI_TTS_VOICE(), "input": text, "response_format": "mp3"})
+                                  json=payload)
     except httpx.HTTPError:
         raise HTTPException(502, "tts unreachable")
     if r.status_code != 200:
