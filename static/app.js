@@ -183,7 +183,9 @@
       await Promise.all(fills);
     } catch (e) { bubble("err", "Connection problem. Please try again."); }
     finally { busy = false; refreshOrb(); }
+    if (queued) { const q = queued; queued = ""; return send(q); } // you spoke while it worked: answer that now, skip the old reply
     if (live && spoken.length) await speak(spoken.join(" "));
+    if (queued) { const q = queued; queued = ""; send(q); }
   }
   $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); send($("agentText").value); });
 
@@ -191,25 +193,30 @@
   let audio = null, speakToken = 0;
   async function speak(text) {
     const token = ++speakToken;
-    speaking = true; refreshOrb();
-    const parts = text.match(/[^.!?।]+[.!?।]*/g)?.map((s) => s.trim()).filter(Boolean) || [text];
-    const clip = async (p) => { for (let n = 0; n < 3; n++) { try { const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text: p }) }); if (r.ok) return await r.blob(); } catch {} await wait(400 * (n + 1)); } return null; };
-    const clips = parts.map(clip);
-    let fallback = false; // once one sentence fails, the rest of this reply uses the browser voice (never a random mix inside a reply)
-    for (let i = 0; i < parts.length && token === speakToken; i++) {
-      const blob = fallback ? null : await clips[i];
-      if (token !== speakToken) break;
-      if (!blob) fallback = true;
-      await (blob ? playBlob(blob) : browserSpeak(parts[i]));
+    speaking = true; lastSpoken = text; refreshOrb();
+    // ONE clip for the whole reply: the voice stays the same inside it (separate clips per sentence changed the pitch)
+    let blob = null;
+    for (let n = 0; n < 3 && !blob && token === speakToken; n++) {
+      try { const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text }) }); if (r.ok) blob = await r.blob(); } catch {}
+      if (!blob) await wait(400 * (n + 1));
     }
-    if (token === speakToken) { speaking = false; refreshOrb(); }
+    if (token === speakToken) await (blob ? playBlob(blob) : browserSpeak(text));
+    if (token === speakToken) { speaking = false; spokeAt = Date.now(); refreshOrb(); }
   }
   function playBlob(blob) { return new Promise((res) => { audio = new Audio(URL.createObjectURL(blob)); audio.onended = audio.onerror = res; audio.play().catch(res); }); }
   function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
-  function interrupt() { speakToken++; speaking = false; audio?.pause(); window.speechSynthesis?.cancel(); refreshOrb(); }
+  function interrupt() { speakToken++; speaking = false; spokeAt = Date.now(); audio?.pause(); window.speechSynthesis?.cancel(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
-  let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
+  let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null, queued = "";
+  let lastSpoken = "", spokeAt = 0;
+  const words = (t) => (t || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  function isEcho(t) {
+    if (!lastSpoken || (!speaking && Date.now() - spokeAt > 3000)) return false;
+    const w = words(t); if (w.length < 2) return false;
+    const heard = new Set(words(lastSpoken));
+    return w.filter((x) => heard.has(x)).length / w.length >= 0.6;
+  }
   $("liveBtn").addEventListener("click", () => (live ? stopLive() : startLive()));
   async function startLive(hello) {
     $("agentNote").textContent = "Connecting the microphone…";
@@ -224,17 +231,19 @@
       ws.binaryType = "arraybuffer";
       ws.onmessage = (m) => {
         const d = JSON.parse(m.data);
-        if (d.type !== "Turn" || !d.end_of_turn || !d.turn_is_formatted) return;
-        if (busy || speaking || !d.transcript?.trim()) return; // not while the agent works or talks (it would hear itself)
+        if (d.type !== "Turn" || !d.transcript?.trim()) return;
+        if (isEcho(d.transcript)) return; // the agent's own voice coming back through the speaker
+        if (speaking && words(d.transcript).length >= 2) interrupt(); // you started talking: the agent stops and listens (barge-in)
+        if (!d.end_of_turn || !d.turn_is_formatted) return;
         pending = (pending + " " + d.transcript).trim();
         clearTimeout(timer);
-        timer = setTimeout(() => { const t = pending; pending = ""; if (t) send(t); }, 900);
+        timer = setTimeout(() => { const t = pending; pending = ""; if (!t) return; if (busy) queued = (queued + " " + t).trim(); else send(t); }, 900);
       };
       ws.onclose = () => { if (live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("Could not open the listening connection")); });
       const src = ctx.createMediaStreamSource(stream);
       node = new AudioWorkletNode(ctx, "voice-pcm");
-      node.port.onmessage = (e) => { if (ws?.readyState === 1 && !speaking && !busy) ws.send(e.data); };
+      node.port.onmessage = (e) => { if (ws?.readyState === 1) ws.send(e.data); };
       src.connect(node);
       live = true; $("liveBtn").classList.add("on"); $("liveBtn").textContent = "■ Stop";
       $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";

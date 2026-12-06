@@ -37,8 +37,8 @@ load_dotenv()
 OPENAI_API_KEY = lambda: env("OPENAI_API_KEY")                 # noqa: E731  (read at call time: tests and Render can change it)
 ASSEMBLYAI_API_KEY = lambda: env("ASSEMBLYAI_API_KEY")         # noqa: E731
 OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-4o-mini")      # noqa: E731
-OPENAI_TTS_MODEL = lambda: env("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")  # noqa: E731
-OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "coral")    # noqa: E731
+OPENAI_TTS_MODEL = lambda: env("OPENAI_TTS_MODEL", "tts-1")  # noqa: E731
+OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "nova")    # noqa: E731
 OPENAI_BASE_URL = lambda: env("OPENAI_BASE_URL", "https://api.openai.com/v1")  # noqa: E731
 ASSEMBLYAI_TOKEN_URL = lambda: env("ASSEMBLYAI_TOKEN_URL", "https://streaming.assemblyai.com/v3/token")  # noqa: E731
 ASSEMBLYAI_WS_URL = lambda: env("ASSEMBLYAI_WS_URL", "wss://streaming.assemblyai.com/v3/ws")  # noqa: E731

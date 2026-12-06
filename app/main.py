@@ -202,7 +202,7 @@ async def tts(request: Request) -> Response:
     if not key:
         raise HTTPException(503, "no key")
     body = await request.json()
-    text = str(body.get("text") or "").strip()[:400]
+    text = str(body.get("text") or "").strip()[:600]
     if not text:
         raise HTTPException(400, "empty")
     payload = {"model": config.OPENAI_TTS_MODEL(), "voice": config.OPENAI_TTS_VOICE(), "input": text, "response_format": "mp3"}
