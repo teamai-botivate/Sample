@@ -147,6 +147,10 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
             session.cancel = True  # the user spoke again while the agent was still working: the old turn stops at its next step
         async with session.lock:
             session.cancel = False
+            if await request.is_disconnected():  # the user already cut in again while this one waited: do not run a stale request
+                ended["v"] = True
+                queue.put_nowait({"type": "done"})
+                return
             try:
                 await agent.run_turn(_conn, session, text, queue.put_nowait, _llm_override["llm"])
             except Exception:  # never leave the screen hanging

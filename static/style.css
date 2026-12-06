@@ -125,3 +125,51 @@ body.agent-open .agent-launch{display:none}
 .pill.leave{background:#fff7ed;color:#c2410c}.pill.ok{background:#f0fdf4;color:var(--ok)}
 .kv{display:grid;grid-template-columns:110px 1fr;gap:4px 8px;font-size:13px;margin:8px 0}.kv dt{color:var(--mute)}.kv dd{margin:0;font-weight:600}
 .mini-task{padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}.mini-task small{color:var(--mute)}
+
+/* ── responsive polish ── */
+html,body{max-width:100%;overflow-x:hidden}
+.main,.grid>*,.card{min-width:0}
+@media(max-width:900px){
+  nav{overflow-x:auto;scrollbar-width:none}nav a{white-space:nowrap;padding:8px 12px}
+  .brand{font-size:15px}
+  .side{padding:8px 12px;gap:8px}
+  .side-foot .link{font-size:12px;white-space:nowrap}
+  .title{font-size:16px}
+  .card{padding:14px}
+  .recent-item small{word-break:break-word}
+  #empRows td:nth-child(3),.emp-grid thead th:nth-child(3){display:none}
+  /* the agent sheet: the page stays visible above it */
+  .agent{height:54vh;height:54dvh;padding-bottom:env(safe-area-inset-bottom)}
+  body.agent-open{padding-bottom:calc(54dvh + 12px)}
+  input,select,textarea,.btn{scroll-margin-bottom:calc(54dvh + 24px)}
+  .agent-head{gap:8px;padding:6px 10px}
+  .agent-head .orb.big{width:50px;height:50px;margin:0}
+  .steps .step:nth-last-child(n+3){display:none}
+  .steps{max-height:70px}
+  .approval{margin:0 8px 6px;padding:8px 10px}
+  .approval h4{margin-bottom:4px}
+  .approval dl{grid-template-columns:auto 1fr auto 1fr;gap:2px 8px;font-size:12px;margin-bottom:4px}
+  .approval .btns{margin-top:6px}.approval .btns .btn{padding:7px 14px}
+  .approval .warn{font-size:11.5px}
+  .chat{min-height:60px}
+  .agent-input input{font-size:16px;min-width:0}
+  .agent-input .btn{padding:8px 12px}.live{padding:0 8px}
+}
+@media(max-width:380px){.row{grid-template-columns:1fr}.live{font-size:12px}}
+@media(max-height:560px) and (max-width:900px){.agent{height:70dvh}body.agent-open{padding-bottom:calc(70dvh + 12px)}}
+/* the chat keeps its room: steps show only the latest ones, the approval card is compact */
+.agent .chat{flex:1 1 auto;min-height:150px}
+.agent .steps{flex:none;max-height:92px;padding:6px 14px}
+.steps .step:nth-last-child(n+4){display:none}
+.agent .approval{flex:none;padding:10px 12px;margin-bottom:6px}
+.approval dl{grid-template-columns:auto 1fr auto 1fr;gap:2px 10px;font-size:12.5px}
+.agent .chips{flex:none}
+@media(max-width:900px){.agent .chat{min-height:56px}.steps .step:nth-last-child(n+3){display:none}.agent .steps{max-height:64px}}
+/* review fixes: narrow desktops with the agent open, steps strip height, orb size in the header */
+@media(min-width:901px) and (max-width:1200px){
+  body.agent-open .grid,body.agent-open .emp-grid{grid-template-columns:1fr}
+  body.agent-open #empRows td:nth-child(3),body.agent-open .emp-grid thead th:nth-child(3){display:none}
+}
+.agent .steps{max-height:112px}
+.agent-head .orb.big{width:58px;height:58px}
+@media(max-width:900px){.agent .steps{max-height:84px}.agent-head .orb.big{width:50px;height:50px}}

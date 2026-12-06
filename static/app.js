@@ -21,17 +21,23 @@
   }
 
   // ── employees (the agent opens this page when it checks people, so you see what it sees) ──
+  let empSeq = 0;
   async function loadEmployees(deptId, empId) {
+    const mySeq = ++empSeq;
     $("empDept").value = deptId || "";
     const r = await (await api("/api/employees" + (deptId ? "?department_id=" + deptId : ""))).json();
+    if (mySeq !== empSeq) return;
     $("empCount").textContent = `${r.department}: ${r.count} people`;
     $("empRows").innerHTML = r.employees.map((e) => `<tr data-id="${e.id}" class="${e.id === empId ? "sel" : ""}"><td><b>${esc(e.name)}</b></td><td>${esc(e.department)}</td><td>${e.role.toLowerCase()}</td><td>${e.open_tasks}</td><td><span class="pill ${e.on_leave_today ? "leave" : "ok"}">${e.on_leave_today ? "On leave" : "Available"}</span></td></tr>`).join("");
     $("empRows").querySelectorAll("tr").forEach((tr) => tr.addEventListener("click", () => showEmployee(+tr.dataset.id, tr)));
     if (empId) { const tr = $("empRows").querySelector(`tr[data-id="${empId}"]`); showEmployee(empId, tr); tr?.scrollIntoView({ block: "nearest" }); }
   }
+  let selSeq = 0;
   async function showEmployee(id, tr) {
     $("empRows").querySelectorAll("tr").forEach((x) => x.classList.toggle("sel", x === tr));
+    const mySel = ++selSeq;
     const d = await (await api("/api/employees/" + id)).json();
+    if (mySel !== selSeq) return;
     $("empDetail").innerHTML = `<h3>${esc(d.name)}</h3><dl class="kv"><dt>Department</dt><dd>${esc(d.department)}</dd><dt>Role</dt><dd>${d.role.toLowerCase()}</dd><dt>Email</dt><dd>${esc(d.email)}</dd><dt>Today</dt><dd>${d.on_leave_today ? "On leave" : "Available"}</dd><dt>Tasks</dt><dd>${d.tasks_open} open, ${d.tasks_overdue} overdue</dd>${d.upcoming_leaves.length ? `<dt>Leave</dt><dd>${d.upcoming_leaves.map((l) => `${l.from_date} → ${l.to_date}`).join(", ")}</dd>` : ""}</dl>${d.open_tasks.map((t) => `<div class="mini-task"><b>${esc(t.title)}</b><br><small>${t.code} · due ${t.due} · ${t.status}</small></div>`).join("")}`;
   }
   $("empDept").addEventListener("change", () => loadEmployees(+$("empDept").value, 0));
@@ -98,6 +104,7 @@
   function setOpen(on) { panel.classList.toggle("hidden", !on); document.body.classList.toggle("agent-open", on); if (on) { panel.classList.remove("min"); document.body.classList.remove("agent-min"); } }
   // one tap on the agent = the live agent starts: mic on, it greets and listens (no second button needed)
   $("agentBtn").addEventListener("click", () => {
+    unlockAudio();
     setOpen(true);
     const first = !$("chat").children.length;
     if (first) greet();
@@ -227,18 +234,30 @@
     speechPending++; speaking = true; lastSpoken = (lastSpoken + " " + text).slice(-600); refreshOrb();
     const clip = fetchClip(text);
     speechChain = speechChain
-      .then(async () => { const blob = await clip; if (ep !== speakEpoch) return; await (blob ? playBlob(blob) : browserSpeak(text)); })
+      .then(async () => { const blob = await clip; if (ep !== speakEpoch) return; await (blob ? playBlob(blob, text) : browserSpeak(text)); })
       .catch(() => {})
       .finally(() => { speechPending--; if (!speechPending) { speaking = false; spokeAt = Date.now(); refreshOrb(); } });
   }
-  function playBlob(blob) { return new Promise((res) => { audioDone = res; audio = new Audio(URL.createObjectURL(blob)); audio.onended = audio.onerror = res; audio.play().catch(res); }); }
+  const player = new Audio();
+  const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+  function unlockAudio() { try { player.src = SILENT; player.play().catch(() => {}); } catch {} } // inside a tap: later play() calls are then allowed on phones
+  function playBlob(blob, text) {
+    return new Promise((res) => {
+      audioDone = res; audio = player;
+      const url = URL.createObjectURL(blob);
+      const done = () => { URL.revokeObjectURL(url); res(); };
+      player.onended = player.onerror = done;
+      player.src = url;
+      player.play().catch(() => { URL.revokeObjectURL(url); browserSpeak(text || "").then(res); });
+    });
+  }
   function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
   function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); window.speechSynthesis?.cancel(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
   let lastSpoken = "", spokeAt = 0;
-  const words = (t) => (t || "").toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const words = (t) => (t || "").toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
   function isEcho(t) {
     if (!lastSpoken || (!speaking && Date.now() - spokeAt > 3000)) return false;
     const w = words(t); if (w.length < 2) return false;
@@ -246,7 +265,10 @@
     return w.filter((x) => heard.has(x)).length / w.length >= 0.6;
   }
   $("liveBtn").addEventListener("click", () => (live ? stopLive() : startLive()));
+  let starting = false;
   async function startLive(hello) {
+    if (live || starting) return;
+    starting = true;
     $("agentNote").textContent = "Connecting the microphone…";
     try {
       ctx = new AudioContext(); ctx.resume(); // created inside the tap, so the browser lets it run
@@ -256,8 +278,10 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
       await ctx.audioWorklet.addModule("/static/voice-worklet.js");
       ws = new WebSocket(j.url);
+      const mine = ws;
       ws.binaryType = "arraybuffer";
       ws.onmessage = (m) => {
+        if (ws !== mine) return;
         const d = JSON.parse(m.data);
         if (d.type !== "Turn" || !d.transcript?.trim()) return;
         if (isEcho(d.transcript)) return; // the agent's own voice coming back through the speaker
@@ -267,17 +291,19 @@
         clearTimeout(timer);
         timer = setTimeout(() => { const t = pending; pending = ""; if (!t) return; handleUtterance(t); }, 900);
       };
-      ws.onclose = () => { if (live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
+      ws.onclose = () => { if (ws === mine && live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("Could not open the listening connection")); });
       const src = ctx.createMediaStreamSource(stream);
       node = new AudioWorkletNode(ctx, "voice-pcm");
       node.port.onmessage = (e) => { if (ws?.readyState === 1) ws.send(e.data); };
       src.connect(node);
+      const mute = ctx.createGain(); mute.gain.value = 0; node.connect(mute); mute.connect(ctx.destination);
       live = true; $("liveBtn").classList.add("on"); $("liveBtn").textContent = "■ Stop";
       $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";
       refreshOrb();
       if (hello) say(hello);
     } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
+    finally { starting = false; }
   }
   function stopLive() {
     const wasLive = live; live = false; clearTimeout(timer); pending = "";
@@ -295,6 +321,17 @@
     fillSelects(); await loadRecent();
     if (!STATUS.ai) $("agentNote").textContent = "AI key not set on the server: the agent cannot answer yet.";
     if (!STATUS.listen) $("liveBtn").style.display = "none";
+    const q = new URLSearchParams(location.search); // ?page=employees&open=1&demo=1 : open a page / the agent (no mic) / sample content, for screenshots and demos
+    if (q.get("page")) openPage(q.get("page"));
+    if (q.get("open")) { setOpen(true); greet(); }
+    if (q.get("demo")) {
+      bubble("user", "Roshan Kumar ko kal GST return ka task do");
+      [["a", "Understanding your request", "done", ""], ["b", "Finding the employee", "done", "Roshan Kumar (Accounts)"], ["c", "Checking availability", "warn", "Roshan Kumar is on leave on Wed, 09 Dec."]].forEach(([id, label, status, detail]) => renderStep({ id, label, status, detail }));
+      bubble("ai", "Roshan Kumar kal leave pe hai. Agle din Thursday free hai, wo chalega?");
+      renderApproval({ heading: "Assign task", title: "GST return", rows: [{ label: "Assign to", value: "Roshan Kumar" }, { label: "Department", value: "Accounts" }, { label: "Due", value: "Thu, 10 Dec, 09:00" }, { label: "Repeats", value: "One time" }], warnings: ["Roshan Kumar already has an open task with the same title (T-0001)."], blocked: false });
+      setChips(["Haan, Thursday", "Nahi, Friday"]);
+      if (q.get("page") !== "employees") { F("title").value = "GST return"; }
+    }
   }
   boot();
 })();

@@ -438,7 +438,10 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                         args = {}
                 except ValueError:
                     args = {}
-                result = execute_tool(conn, session, fn.get("name", ""), args, emit, n)
+                try:
+                    result = execute_tool(conn, session, fn.get("name", ""), args, emit, n)
+                except Exception:  # a failing tool must still get an answer in the history (the API refuses a tool call without one)
+                    result = {"ok": False, "error": "that step failed, please try again"}
                 session.messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(result, default=str)[:3000]})
         emit({"type": "say", "text": "I could not finish that. Please say it once more, a little simpler.", "lang": "en"})
     except LLMError as err:
