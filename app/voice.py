@@ -19,12 +19,13 @@ def keyterms(conn: sqlite3.Connection) -> list[str]:
     for p in db.people(conn):
         terms.append(p["name"])
     terms += [d["name"] for d in db.departments(conn)]
+    terms += ["task", "assign", "leave", "holiday", "deadline", "pending", "department", "reassign", "Satyendra", "Autorocket", "weekly off", "kal tak", "parso"]
     seen, out = set(), []
     for t in terms:
         if t.lower() not in seen:
             seen.add(t.lower())
             out.append(t)
-    return out[:80]
+    return out[:100]
 
 
 async def make_session(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -45,5 +46,7 @@ async def make_session(conn: sqlite3.Connection) -> dict[str, Any]:
     params = {
         "sample_rate": 16000, "encoding": "pcm_s16le", "speech_model": config.SPEECH_MODEL(), "format_turns": "true",
         "keyterms_prompt": json.dumps(keyterms(conn)), "token": token,
+        # wait a little longer before deciding the speaker has finished (people pause in the middle of a sentence)
+        "min_end_of_turn_silence_when_confident": 700, "max_turn_silence": 2200, "end_of_turn_confidence_threshold": 0.6,
     }
     return {"ok": True, "url": f"{config.ASSEMBLYAI_WS_URL()}?{urlencode(params)}", "expires_in": TOKEN_SECONDS}

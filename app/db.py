@@ -52,7 +52,7 @@ DEPARTMENTS = ["Management", "Accounts", "Store", "Sales", "HR", "Operations", "
 
 # id, name, role, department
 USERS = [
-    (1, "Prabhat Admin", "ADMIN", "Management"),
+    (1, "Satyendra Admin", "ADMIN", "Management"),
     (2, "Roshan Kumar", "EMPLOYEE", "Accounts"),
     (3, "Roshan Jain", "EMPLOYEE", "Store"),
     (4, "Priya Sharma", "EMPLOYEE", "Sales"),

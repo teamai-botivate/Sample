@@ -74,7 +74,8 @@ def healthz() -> dict[str, bool]:
 def status(request: Request) -> dict[str, Any]:
     return {
         "ai": bool(config.OPENAI_API_KEY()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
-        "model": config.OPENAI_MODEL(), "today": config.today_ist(),
+        "model": config.OPENAI_MODEL(), "today": config.today_ist(), "admin": config.ADMIN_NAME,
+        "voice": "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
     }
 
 
@@ -275,19 +276,37 @@ async def ops_apply(request: Request) -> dict[str, Any]:
     return res
 
 
+async def _eleven_tts(text: str) -> bytes | None:
+    """One spoken line from ElevenLabs (same voice id, steady settings so the tone does not change); None if it is not set or fails."""
+    key, voice = config.ELEVENLABS_API_KEY(), config.ELEVENLABS_VOICE_ID()
+    if not key or not voice:
+        return None
+    payload = {"text": text, "model_id": config.ELEVENLABS_MODEL(),
+               "voice_settings": {"stability": 0.6, "similarity_boost": 0.8, "style": 0.0, "use_speaker_boost": True}}
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(f"{config.ELEVENLABS_URL()}/text-to-speech/{voice}", params={"output_format": "mp3_44100_64"},
+                                  headers={"xi-api-key": key, "Accept": "audio/mpeg"}, json=payload)
+    except httpx.HTTPError:
+        return None
+    return r.content if r.status_code == 200 and r.content else None
+
+
 @app.post("/api/tts")
 async def tts(request: Request) -> Response:
     limit(request, "tts", config.MAX_TTS_PER_DAY())
-    key = config.OPENAI_API_KEY()
-    if not key:
-        raise HTTPException(503, "no key")
     body = await request.json()
     text = str(body.get("text") or "").strip()[:600]
     if not text:
         raise HTTPException(400, "empty")
+    audio = await _eleven_tts(text)
+    if audio:
+        return Response(audio, media_type="audio/mpeg")
+    key = config.OPENAI_API_KEY()
+    if not key:
+        raise HTTPException(503, "no key")
     payload = {"model": config.OPENAI_TTS_MODEL(), "voice": config.OPENAI_TTS_VOICE(), "input": text, "response_format": "mp3"}
     if payload["model"].startswith("gpt-4o"):
-        # the same calm voice for every sentence and language (without this the model may vary its voice between clips)
         payload["instructions"] = config.OPENAI_TTS_STYLE()
     try:
         async with httpx.AsyncClient(timeout=30) as client:

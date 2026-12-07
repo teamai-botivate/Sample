@@ -542,7 +542,7 @@ def _next_id(conn: sqlite3.Connection, table: str) -> int:
     return conn.execute(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {table}").fetchone()[0]
 
 
-def apply(conn: sqlite3.Connection, action: str, params: dict[str, Any] | None, actor: str = "Prabhat Admin", via: str = "agent") -> dict[str, Any]:
+def apply(conn: sqlite3.Connection, action: str, params: dict[str, Any] | None, actor: str = "Satyendra Admin", via: str = "agent") -> dict[str, Any]:
     """Re-validates, then writes. The answer is read back from the database."""
     plan = propose(conn, action, params)
     if not plan.ok:
@@ -693,7 +693,7 @@ def _undo(conn: sqlite3.Connection, set_id: int, plan: Plan) -> dict[str, Any]:
         conn.rollback()
         return {"ok": False, "error": "The change could not be undone. Nothing was changed."}
     summary = rows[0]["summary"] if rows else ""
-    db.audit(conn, "Prabhat Admin", "undo", summary)
+    db.audit(conn, "Satyendra Admin", "undo", summary)
     return {"ok": True, "summary": f"Undone: {summary}", "areas": plan["areas"], "set_id": set_id}
 
 

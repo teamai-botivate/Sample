@@ -36,7 +36,7 @@ load_dotenv()
 
 OPENAI_API_KEY = lambda: env("OPENAI_API_KEY")                 # noqa: E731  (read at call time: tests and Render can change it)
 ASSEMBLYAI_API_KEY = lambda: env("ASSEMBLYAI_API_KEY")         # noqa: E731
-OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-4o-mini")      # noqa: E731
+OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-4o")      # noqa: E731
 OPENAI_TTS_MODEL = lambda: env("OPENAI_TTS_MODEL", "tts-1")  # noqa: E731
 OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "nova")    # noqa: E731
 OPENAI_BASE_URL = lambda: env("OPENAI_BASE_URL", "https://api.openai.com/v1")  # noqa: E731
@@ -59,3 +59,10 @@ def now_ist() -> datetime:
 
 def today_ist() -> str:
     return now_ist().strftime("%Y-%m-%d")
+
+# ElevenLabs voice (optional): when both are set every spoken line uses it, otherwise the OpenAI voice above
+ELEVENLABS_API_KEY = lambda: env("ELEVENLABS_API_KEY")                       # noqa: E731
+ELEVENLABS_VOICE_ID = lambda: env("ELEVENLABS_VOICE_ID")                     # noqa: E731
+ELEVENLABS_MODEL = lambda: env("ELEVENLABS_MODEL", "eleven_flash_v2_5")      # noqa: E731
+ELEVENLABS_URL = lambda: env("ELEVENLABS_URL", "https://api.elevenlabs.io/v1")  # noqa: E731
+ADMIN_NAME = "Satyendra"

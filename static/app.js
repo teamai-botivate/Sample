@@ -358,11 +358,16 @@
     setOpen(true);
     const first = !$("chat").children.length;
     if (first) greet();
-    if (!live) startLive(first ? "Hi! I'm listening. Tell me who to give a task to, or ask me anything about your team." : "");
+    if (!live) startLive(first ? greetText() : "");
   });
   $("agentClose").addEventListener("click", () => { setOpen(false); stopLive(); });
   $("agentMin").addEventListener("click", () => { const m = panel.classList.toggle("min"); document.body.classList.toggle("agent-min", m); $("agentMin").textContent = m ? "+" : "–"; });
-  function greet() { bubble("ai", "Hi! Tell me who to give a task to, what, and by when. English, हिन्दी or Hinglish.", true); setChips(["Roshan ko kal GST return ka task do", "Assign a task to Neha Singh for tomorrow", "Roshan Kumar ke kitne pending tasks hain?"]); }
+  function greetText() {
+    const h = new Date().getHours(), g = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+    const ask = { tasks: "Kaunsa task dekhna hai, ya naya assign karna hai?", employees: "Kis employee ki detail dekhni hai, ya kuch badalna hai?", departments: "Kisi department mein kuch badalna hai?", leaves: "Kiski leave lagani ya dekhni hai?", calendar: "Holiday ya weekly off mein kuch badalna hai?" }[curPage] || "Bataiye, kisko task assign karna hai?";
+    return `${g} ${(STATUS && STATUS.admin) || ""} Sir! Main aapka AI assistant hoon. ${ask}`.replace("  ", " ");
+  }
+  function greet() { bubble("ai", greetText(), true); setChips(["Roshan ko kal GST return ka task do", "Assign a task to Neha Singh for tomorrow", "Roshan Kumar ke kitne pending tasks hain?"]); }
   function bubble(cls, text) {
     const d = document.createElement("div"); d.className = "bubble " + cls; d.dataset.raw = text;
     if (cls === "ai") d.innerHTML = AR.md(text); else d.textContent = text;
@@ -534,8 +539,9 @@
     if (!lastSpoken || (!speaking && Date.now() - spokeAt > 3000)) return false;
     const w = words(t); if (w.length < 2) return false;
     const heard = new Set(words(lastSpoken));
-    return w.filter((x) => heard.has(x)).length / w.length >= 0.6;
+    return w.filter((x) => heard.has(x)).length / w.length >= (w.length <= 3 ? 1 : 0.7);
   }
+  function showCaption(t) { const c = $("caption"); c.textContent = t ? "🎙 " + t : ""; c.classList.toggle("hidden", !t); }
   $("liveBtn").addEventListener("click", () => (live ? stopLive() : startLive()));
   let starting = false;
   async function startLive(hello) {
@@ -547,7 +553,7 @@
       const r = await api("/api/voice/token");
       const j = await r.json();
       if (!r.ok) throw new Error(j.detail || "Voice is not available");
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
       await ctx.audioWorklet.addModule("/static/voice-worklet.js");
       ws = new WebSocket(j.url);
       const mine = ws;
@@ -558,10 +564,12 @@
         if (d.type !== "Turn" || !d.transcript?.trim()) return;
         if (isEcho(d.transcript)) return; // the agent's own voice coming back through the speaker
         if (speaking && words(d.transcript).length >= 2) interrupt(); // you started talking: the agent stops and listens (barge-in)
+        clearTimeout(timer); // you are still talking: whatever was waiting to be sent waits for the rest of your sentence
+        showCaption((pending + " " + d.transcript).trim());
         if (!d.end_of_turn || !d.turn_is_formatted) return;
         pending = (pending + " " + d.transcript).trim();
-        clearTimeout(timer);
-        timer = setTimeout(() => { const t = pending; pending = ""; if (!t) return; handleUtterance(t); }, 900);
+        // short pause after you finish: if you add more within it, both parts go together as ONE request
+        timer = setTimeout(() => { const t = pending; pending = ""; showCaption(""); if (!t) return; handleUtterance(t); }, 1300);
       };
       ws.onclose = () => { if (ws === mine && live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("Could not open the listening connection")); });
@@ -578,7 +586,7 @@
     finally { starting = false; }
   }
   function stopLive() {
-    const wasLive = live; live = false; clearTimeout(timer); pending = "";
+    const wasLive = live; live = false; clearTimeout(timer); pending = ""; showCaption("");
     try { ws?.readyState === 1 && ws.send(JSON.stringify({ type: "Terminate" })); ws?.close(); } catch {}
     try { node?.disconnect(); ctx?.close(); stream?.getTracks().forEach((t) => t.stop()); } catch {}
     ws = ctx = stream = node = null; interrupt();

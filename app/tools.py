@@ -278,7 +278,7 @@ def validate_task(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, A
     return {"ok": not missing and not conflicts, "draft": draft, "missing": missing, "conflicts": conflicts, "warnings": warnings}
 
 
-def create_task(conn: sqlite3.Connection, draft: dict[str, Any], via: str, actor: str = "Prabhat Admin") -> dict[str, Any]:
+def create_task(conn: sqlite3.Connection, draft: dict[str, Any], via: str, actor: str = "Satyendra Admin") -> dict[str, Any]:
     """Creates the task (only called after the user confirmed). The draft is validated again; the answer is read back from the database."""
     check = validate_task(conn, draft)
     if not check["ok"] or not check["draft"]:
