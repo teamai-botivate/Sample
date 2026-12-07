@@ -66,3 +66,7 @@ ELEVENLABS_VOICE_ID = lambda: env("ELEVENLABS_VOICE_ID")                     # n
 ELEVENLABS_MODEL = lambda: env("ELEVENLABS_MODEL", "eleven_flash_v2_5")      # noqa: E731
 ELEVENLABS_URL = lambda: env("ELEVENLABS_URL", "https://api.elevenlabs.io/v1")  # noqa: E731
 ADMIN_NAME = "Satyendra"
+SARVAM_API_KEY = lambda: env("SARVAM_API_KEY")                               # noqa: E731
+SARVAM_SPEAKER = lambda: env("SARVAM_SPEAKER", "priya")                      # noqa: E731
+SARVAM_MODEL = lambda: env("SARVAM_MODEL", "bulbul:v3")                      # noqa: E731
+SARVAM_URL = lambda: env("SARVAM_URL", "https://api.sarvam.ai/text-to-speech")  # noqa: E731

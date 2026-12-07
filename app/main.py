@@ -1,6 +1,8 @@
 """Autorocket AI Agent sample: FastAPI app (API + the static demo UI). Run: uvicorn app.main:app"""
 from __future__ import annotations
 
+import base64
+
 import asyncio
 import json
 import time
@@ -75,7 +77,7 @@ def status(request: Request) -> dict[str, Any]:
     return {
         "ai": bool(config.OPENAI_API_KEY()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
         "model": config.OPENAI_MODEL(), "today": config.today_ist(), "admin": config.ADMIN_NAME,
-        "voice": "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
+        "voice": "sarvam" if config.SARVAM_API_KEY() else "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
     }
 
 
@@ -276,6 +278,23 @@ async def ops_apply(request: Request) -> dict[str, Any]:
     return res
 
 
+async def _sarvam_tts(text: str) -> bytes | None:
+    """Indian-language voice (Sarvam Bulbul): Hindi, English and Hinglish with an Indian accent; None if not set or it fails."""
+    key = config.SARVAM_API_KEY()
+    if not key:
+        return None
+    payload = {"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
+               "speech_sample_rate": 24000}
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.post(config.SARVAM_URL(), headers={"api-subscription-key": key}, json=payload)
+        if r.status_code != 200:
+            return None
+        return base64.b64decode(r.json()["audios"][0]) or None
+    except (httpx.HTTPError, KeyError, IndexError, ValueError):
+        return None
+
+
 async def _eleven_tts(text: str) -> bytes | None:
     """One spoken line from ElevenLabs (same voice id, steady settings so the tone does not change); None if it is not set or fails."""
     key, voice = config.ELEVENLABS_API_KEY(), config.ELEVENLABS_VOICE_ID()
@@ -299,6 +318,9 @@ async def tts(request: Request) -> Response:
     text = str(body.get("text") or "").strip()[:600]
     if not text:
         raise HTTPException(400, "empty")
+    audio = await _sarvam_tts(text)
+    if audio:
+        return Response(audio, media_type="audio/wav")
     audio = await _eleven_tts(text)
     if audio:
         return Response(audio, media_type="audio/mpeg")
