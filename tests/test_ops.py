@@ -321,3 +321,24 @@ class WrongPersonSafetyTests(MultiTaskAndTroubleTests):
         self.assertIn("Ashok Nair", [e["text"] for e in self.ev if e["type"] == "say"][-1])
         self.turn("haan", [[("confirm_task", {"tasks": [{"employee": "Ashok Nair"}]})], "x"])
         self.assertEqual(len([e for e in self.ev if e["type"] == "created"]), 1)
+
+
+class SpeechSlipTests(unittest.TestCase):
+    def test_relative_days_are_worked_out_by_the_server(self):
+        from app import agent
+        self.assertEqual(agent._resolve_when("parso", "2026-12-07"), "2026-12-09")
+        self.assertEqual(agent._resolve_when("कल", "2026-12-07"), "2026-12-08")
+        self.assertIsNone(agent._resolve_when("11 December", "2026-12-07"))
+
+    def test_apology_and_quotes_do_not_reach_the_title(self):
+        from app import agent
+        self.assertEqual(agent._clean_text('"parso tak" store se sorry, vendor se'), "parso tak store se vendor se")
+        self.assertEqual(agent._clean_text("quotation le (sorry vendor)"), "quotation le")
+
+    def test_garbled_surname_still_finds_the_person(self):
+        from app import db, tools
+        conn = db.connect(":memory:")
+        db.init(conn)
+        db.seed(conn)
+        res = tools.find_employee(conn, "Ashok Naidu")
+        self.assertEqual((res["status"], res["matches"][0]["name"]), ("resolved", "Ashok Nair"))

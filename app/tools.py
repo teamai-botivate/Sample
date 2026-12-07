@@ -128,6 +128,18 @@ def find_employee(conn: sqlite3.Connection, query: str) -> dict[str, Any]:
     ]
     if not matches:
         return {"status": "not_found", "query": query, "matches": []}
+    if close and len(q_tokens) >= 2:
+        # speech-to-text garbled one word ("Ashok Naidu" for "Ashok Nair"): when exactly ONE person has one word exactly right and the
+        # other word nearly right, that is the person; anyone who only fits one word is not offered as an equal
+        near = []
+        for p in db.people(conn):
+            nw = _norm(p["name"])
+            best = [max((_word_score(t, w, 0.6) for w in nw), default=0.0) for t in q_tokens]
+            if all(b > 0 for b in best) and max(best) >= 0.97:
+                near.append(p)
+        if len(near) == 1:
+            p = near[0]
+            return {"status": "resolved", "query": query, "matches": [{"id": p["id"], "name": p["name"], "department": p["department"], "code": p["code"], "score": 0.9}]}
     if close:
         return {"status": "ambiguous", "query": query, "matches": matches, "note": "no exact match; these are the closest names, ask the user which one"}
     if len(matches) == 1:

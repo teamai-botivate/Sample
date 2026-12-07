@@ -131,6 +131,7 @@ TOOLS: list[dict[str, Any]] = [
                                 "title": {"type": "string"},
                                 "description": {"type": "string"},
                                 "due_date": {"type": "string", "description": "YYYY-MM-DD"},
+                                "when": {"type": "string", "description": "the date words exactly as the user said them for THIS person (kal, parso, 11 December, Friday). Always give it."},
                                 "due_time": {"type": "string", "description": "HH:MM, default 09:00"},
                                 "frequency": {"type": "string", "enum": list(tools.FREQUENCIES)},
                             },
@@ -259,8 +260,8 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "react first ('Ji sir', 'Bilkul', 'Achha', 'Haan sir, wo to leave pe hain'), then the point. Short sentences, normal spoken Hinglish, small human touches, no robotic phrases, no 'I have processed your request', no repeating the whole task back like a form. "
         "Examples of your style: 'Ji sir, Roshan Kumar ko GST return kal ke liye de du?' / 'Sir, Roshan kal leave pe hain, Thursday chalega?' / 'Ho gaya sir, Roshan ko task mil gaya.' / 'Accounts me 7 log hain sir, Roshan Kumar, Amit Verma, aur baaki.'\n"
         "VARIETY: never start every reply with 'Ji sir'. Use it rarely (about one reply in five). Most replies should start directly with the content or a different natural opener, and the same opener must not be used in two replies in a row. Keep every sentence plain and easy to understand when heard once.\n"
-        "UNDERSTANDING: the user talks like a real person: half sentences, 'usko', 'wahi wala', 'pehle wale ko hata do', 'kal ke liye', 'Amit ko task de do'. Use the conversation so far to resolve 'usko / wo / isko / same / wahi'. If the user adds a detail to the last request, merge it, do not start over. When you say a date aloud, write the full day and month names (Thursday, 10 December), never Thu or Dec. NEVER invent a detail the user did not say (a name, date, department, task, number). If the request is garbled, cut off, makes no sense, or a needed detail is missing, do not guess and do not call a tool: say in one short line what you did not catch and ask for it (like Sir, date nahi suni, kab tak?). If you are not sure WHO or WHAT, ask one short question that names the 2-3 closest options instead of guessing.\n"
-        "LANGUAGE: the DEFAULT is natural Hinglish in Roman letters. If the user speaks pure English answer in English; if pure Hindi, in Devanagari. Keep the language of the conversation; do not switch because of one garbled word. Keep every reply to ONE or TWO short sentences, "
+        "UNDERSTANDING: the user talks like a real person: half sentences, 'usko', 'wahi wala', 'pehle wale ko hata do', 'kal ke liye', 'Amit ko task de do'. Use the conversation so far to resolve 'usko / wo / isko / same / wahi'. If the user adds a detail to the last request, merge it, do not start over. When you say a date aloud, write the full day and month names (Thursday, 10 December), never Thu or Dec. SELF-CORRECTION: people correct themselves while talking: 'sorry', 'nahi nahi', 'matlab', 'I mean', 'galat bol diya', 'maine ye bola tha par'. The words before the correction are WITHDRAWN: use only the corrected version and never put 'sorry' or the withdrawn part into a title or description. 'parso tak store se sorry vendor se quotation' means: due parso, the task is the quotation from the vendor for the Store. TITLE: always write a short clean task name from the MEANING ('Vendor se quotation lena'), never the user's raw sentence, never in quotes; use a description only when the user gave real extra detail, written as a clean sentence. DATES: put the user's own date words in `when` for each task (kal, parso, 11 December); 'parso' is the day after tomorrow, 'kal' tomorrow. A QUESTION or small talk from the user ('matlab?', 'kya nahi samjha?', 'achha', 'hmm') is NOT an instruction: answer in one short line and do NOT change or re-create the drafts. NAMES: speech-to-text garbles names (Ashok Nair may arrive as Ashok Naidu); pass the name as heard, the tool matches the closest person; ask only if it returns ambiguous, and ask ONCE for all unclear names together. Do not repeat a question the user already answered. NEVER invent a detail the user did not say (a name, date, department, task, number). If the request is garbled, cut off, makes no sense, or a needed detail is missing, do not guess and do not call a tool: say in one short line what you did not catch and ask for it (like Sir, date nahi suni, kab tak?). If you are not sure WHO or WHAT, ask one short question that names the 2-3 closest options instead of guessing.\n"
+        "LANGUAGE: the DEFAULT is natural Hinglish in Roman letters. If the user speaks pure English answer in English; if pure Hindi, in Devanagari. Keep the language of the conversation; do not switch because of one garbled word. Keep every reply to ONE or TWO short sentences, and do not narrate what you are about to do ('...karta hu') more than a few words; "
         "plain spoken style: your words are read aloud AND shown in a chat bubble. PLAIN TEXT ONLY: never use **, #, backticks, bullets or numbered lists. "
         "Never read out emails, ids or long details unless asked: they are already on the screen (the Employees page opens by itself). For a group of people name at most 3 and say how many more ('Accounts me 7 log hain sir, Roshan, Amit, Meena aur 4 aur, list screen pe hai'). Keep answers under about 30 words unless the user asks for details.\n"
         "RULES:\n"
@@ -269,12 +270,12 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "0b. Assign tasks ONLY with prepare_tasks (it fills the form for the user to watch). Never recap a task or ask 'confirm' unless prepare_tasks returned ok in this same turn.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
-        "3. When you have employee, title and date, call prepare_task, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, kal tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
+        "3. When you have employee, title and date, call prepare_tasks, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, kal tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
         "3c. To assign tasks ALWAYS use prepare_tasks directly with the names as spoken (all tasks of the message in one call): it finds the employees and checks leave and holidays itself. Do not call find_employee or check_availability before it. Use find_employee only for questions about people.\n"
-        "3a. SEVERAL TASKS in one message ('Roshan ko GST aur Ashok ko quotation'): call prepare_task once for EACH task, one after the other in the same step, then give ONE recap of all of them and ask once. After the user's yes call confirm_task ONCE: it creates all waiting tasks. Never say that a task is created before confirm_task returned ok.\n"
+        "3a. SEVERAL TASKS in one message ('Roshan ko GST aur Ashok ko quotation'): call prepare_tasks ONCE with a list of ALL the tasks, then give ONE recap of all of them and ask once. If the user corrects one task or adds a detail, call prepare_tasks again with that person's task only (it replaces the older draft of that person; never leave two drafts for the same task). After the user's yes call confirm_task ONCE: it creates all waiting tasks. Never say that a task is created before confirm_task returned ok.\n"
         "3d. Never assign a task to the user himself (Satyendra / Admin) unless he clearly says so ('mujhe', 'mere liye', 'Satyendra ko'). If a name is ambiguous or unknown, ASK which person; never fill in someone else. When you call confirm_task list exactly the employees from your last recap.\n"
         "3b. NEVER call prepare_task and confirm_task in the same turn. If the user says yes but nothing was recapped yet, prepare, recap, and ask. If a tool fails once, try once more with corrected input; if it fails again tell the user in one short sentence that you could not do it and what is needed.\n"
-        "4. Call confirm_task only when the user clearly agrees AFTER the recap. If they change something, call prepare_task again. If they say no, call cancel_task.\n"
+        "4. Call confirm_task only when the user clearly agrees AFTER the recap. If they change something, call prepare_tasks again. If they say no, call cancel_task.\n"
         "5. Say a task is created only after confirm_task returned ok. If a tool returns an error, tell the user plainly.\n"
         "6. For questions about tasks use list_tasks and answer from its result only. Do not invent data.\n"
         "7. You run the WHOLE system, not only task assignment. Anything the user wants to add, edit, move, remove, cancel or undo (employees, departments, leaves, holidays, the weekly off, tasks, one or many) goes through propose_change, then confirm_change after the user's yes. Recap a pending change as a question ('Amit ko Store me bhej du sir?'), never as already done. Read-only questions use list_employees, employee_details, list_tasks, list_leaves, list_holidays, task_summary (workload: who is busiest or free), change_history.\n"
@@ -446,6 +447,35 @@ def fill_event(d: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_REL_DAYS = ((r"(परसों|परसो|parso|parson|parsoon|day after tomorrow)", 2), (r"(नरसों|narso|narson)", 3), (r"(कल|\bkal\b|tomorrow)", 1), (r"(आज|\baaj\b|\baj\b|today)", 0))
+_TITLE_SKIP = {"se", "ko", "ka", "ki", "ke", "to", "the", "of", "a", "for", "and", "aur", "me", "mein", "tak", "karna", "dena", "do"}
+
+
+def _resolve_when(when: Any, today: str) -> str | None:
+    """'kal', 'parso', 'aaj' are worked out by the server (the model sometimes picks the wrong day): the date, or None when the words say no such thing."""
+    from datetime import datetime, timedelta
+
+    text = str(when or "").lower()
+    if not text.strip() or re.search(r"\d", text):
+        return None
+    for pattern, days in _REL_DAYS:
+        if re.search(pattern, text):
+            return (datetime.strptime(today, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
+    return None
+
+
+def _clean_text(text: Any) -> str:
+    """A title or description is a clean line: no quote marks, no apology or leftover bracket from speech ('sorry', 'matlab')."""
+    t = re.sub(r"[\"“”‘’]", "", str(text))
+    t = re.sub(r"\([^)]*\b(?:sorry|matlab|quotes?)\b[^)]*\)", "", t, flags=re.I)
+    t = re.sub(r"\b(?:sorry|सॉरी)\b,?", "", t, flags=re.I)
+    return re.sub(r"\s{2,}", " ", t).strip(" ,.-")
+
+
+def _title_words(title: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", title.lower()) if w not in _TITLE_SKIP and len(w) > 2}
+
+
 def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: dict[str, Any], emit: Emit, n: int) -> dict[str, Any]:
     sid = f"{name}-{n}"
     if name == "find_employee":
@@ -548,7 +578,14 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         session.change_turn = None
         prepared: list[dict[str, Any]] = []
         problems: list[dict[str, Any]] = []
+        this_call: list[dict[str, Any]] = []  # drafts made by THIS call (a new call for a person replaces that person's older draft)
+        old_pending = list(session.pending)
+        today = config.today_ist()
         for it in items:
+            rel = _resolve_when(it.get("when"), today)
+            if rel:
+                it = {**it, "due_date": rel}
+            it = {**it, **{k: _clean_text(it.get(k)) for k in ("title", "description") if it.get(k)}}
             who = str(it.get("employee") or it.get("name") or "")
             found = tools.find_employee(conn, who)
             if found["status"] != "resolved":
@@ -565,9 +602,15 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
             check = tools.validate_task(conn, {**it, "employee_id": m["id"]})
             if check["ok"]:
                 d = check["draft"]
-                key = (d["employee_id"], d["title"].strip().lower())
-                session.pending = [p for p in session.pending if (p["draft"]["employee_id"], p["draft"]["title"].strip().lower()) != key]
-                session.pending.append({"draft": d, "card": approval_card(check)})
+                words = _title_words(d["title"])
+                # the same person asked again (a corrected wording, a new date): the new draft replaces the old one, never sits beside it
+                session.pending = [p for p in session.pending
+                                   if p["draft"]["employee_id"] != d["employee_id"] or (p in this_call and not (words & _title_words(p["draft"]["title"])))]
+                if any(p["draft"]["employee_id"] == d["employee_id"] for p in old_pending):
+                    old_pending = [p for p in old_pending if p["draft"]["employee_id"] != d["employee_id"]]
+                entry = {"draft": d, "card": approval_card(check)}
+                session.pending.append(entry)
+                this_call.append(entry)
                 prepared.append({"employee": d["employee"], "title": d["title"], "due": d["due_label"], "warnings": check["warnings"]})
             else:
                 issue = {"employee": m["name"], "title": it.get("title"), "issue": "; ".join(check["conflicts"]) or "missing: " + ", ".join(check["missing"])}
@@ -583,7 +626,7 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
             cards = [p["card"] for p in session.pending]
             emit({"type": "approval", "card": cards[-1], "cards": cards})
         _step(emit, sid, "Preparing the tasks", "done" if prepared and not problems else "warn",
-              f"{len(prepared)} ready, waiting for your OK" + (f"; {len(problems)} need attention" if problems else ""))
+              f"{len(session.pending)} ready, waiting for your OK" + (f"; {len(problems)} need attention" if problems else ""))
         return {"ok": bool(prepared), "prepared": prepared, "problems": problems, "waiting_for_ok": len(session.pending),
                 "next": "tell the user about the problems (if any) and recap ALL waiting tasks in one short sentence, ask once to confirm"}
     if name == "prepare_task":

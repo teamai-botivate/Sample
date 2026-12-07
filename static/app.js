@@ -618,13 +618,23 @@
   // what the listener heard: text so far (final = you finished the sentence)
   let lastHeardAt = 0;
   function heard(raw, final) {
-    const text = (raw || "").trim();
+    let text = (raw || "").trim();
     if (!text) return;
     lastHeardAt = Date.now();
     if (isEcho(text)) return; // the agent's own voice coming back through the speaker
     if (speaking && words(text).length >= 2) interrupt(); // you started talking: the agent stops and listens (barge-in)
     showCaption(text);
     if (!final) return;
+    if (hold) { clearTimeout(hold.t); text = hold.text + " " + text; hold = null; showCaption(text); }
+    // the sentence stops in the middle ("...bol do ki wo"): wait a moment for the rest instead of answering half of it
+    if (DANGLING.test(words(text).join(" ")) && words(text).length >= 2) {
+      showCaption(text); const held = text; hold = { text: held, t: setTimeout(() => { hold = null; dispatch(held); }, 1400) }; return;
+    }
+    dispatch(text);
+  }
+  const DANGLING = /(^| )(कि|वो|और|या|तो|को|से|का|की|के|में|ki|ke|ko|se|aur|ya|wo|woh|ka|mein|me|ke liye|ke lie|और)$/;
+  let hold = null;
+  function dispatch(text) {
     showCaption("");
     // no waiting: the request goes out the moment you finish. If you add more right after (within 2.5 s) while the agent has
     // not spoken yet, the first part is dropped and both parts go together as ONE request (the agent never answers half a sentence).

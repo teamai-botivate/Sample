@@ -55,6 +55,6 @@ async def make_session(conn: sqlite3.Connection) -> dict[str, Any]:
 def sarvam_url(conn: sqlite3.Connection) -> str:
     """The Sarvam live-listening address (the server keeps the key; the browser talks to /ws/stt on this server)."""
     terms = [t for t in keyterms(conn) if len(t) <= 64][:50]
-    params = {"language_code": "hi-IN", "stream_type": "fast", "mode": "codemix", "silence_duration_ms": 350, "sample_rate": 16000,
+    params = {"language_code": "hi-IN", "stream_type": "fast", "mode": "codemix", "silence_duration_ms": 500, "sample_rate": 16000,
               "keyterms": json.dumps(terms)}
     return f"{config.SARVAM_STT_URL()}?{urlencode(params)}"
