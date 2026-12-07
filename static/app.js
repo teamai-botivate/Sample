@@ -520,9 +520,21 @@
   function say(text) {
     const ep = speakEpoch;
     speechPending++; speaking = true; lastSpoken = (lastSpoken + " " + text).slice(-600); refreshOrb();
-    const clip = fetchClip(text);
+    // when nothing is playing, the line is streamed: it starts after the first bytes (about 0.6 s) instead of after the whole clip;
+    // lines queued behind a playing one are prepared meanwhile, and the short prepared ones ("Ji sir.") are instant
+    const stream = speechPending === 1 && !clipCache.has(text) ? "/api/tts/stream?text=" + encodeURIComponent(text) : null;
+    const clip = stream ? null : fetchClip(text);
     speechChain = speechChain
-      .then(async () => { const blob = await clip; if (ep !== speakEpoch) return; await (blob ? playBlob(blob, text) : browserSpeak(text)); })
+      .then(async () => {
+        if (ep !== speakEpoch) return;
+        if (stream) {
+          if (await playStream(stream)) return;
+          const blob = await fetchClip(text); // the stream failed before any sound: make the whole clip instead
+          if (ep === speakEpoch) await (blob ? playBlob(blob, text) : browserSpeak(text));
+          return;
+        }
+        const blob = await clip; if (ep !== speakEpoch) return; await (blob ? playBlob(blob, text) : browserSpeak(text));
+      })
       .catch(() => {})
       .finally(() => { speechPending--; if (!speechPending) { speaking = false; spokeAt = Date.now(); refreshOrb(); } });
   }
@@ -539,8 +551,19 @@
       player.play().catch(() => { URL.revokeObjectURL(url); browserSpeak(text || "").then(res); });
     });
   }
+  function playStream(url) { // true = it played (or was stopped), false = it failed before any sound
+    return new Promise((res) => {
+      audioDone = () => res(true); audio = player;
+      let started = false;
+      player.onplaying = () => { started = true; };
+      player.onended = () => res(true);
+      player.onerror = () => res(started);
+      player.src = url;
+      player.play().catch(() => res(false));
+    });
+  }
   function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
-  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); window.speechSynthesis?.cancel(); refreshOrb(); }
+  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); try { player.removeAttribute("src"); player.load(); } catch {} window.speechSynthesis?.cancel(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;

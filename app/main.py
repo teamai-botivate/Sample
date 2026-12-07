@@ -400,26 +400,24 @@ async def _eleven_tts(text: str) -> bytes | None:
     return r.content if r.status_code == 200 and r.content else None
 
 
-@app.post("/api/tts")
-async def tts(request: Request) -> Response:
-    limit(request, "tts", config.MAX_TTS_PER_DAY())
-    body = await request.json()
-    text = str(body.get("text") or "").strip()[:600]
-    if not text:
-        raise HTTPException(400, "empty")
+def _remember(text: str, data: bytes, kind: str) -> None:
+    if len(text) <= 120:
+        _tts_cache[text] = (data, kind)
+        while len(_tts_cache) > 300:
+            _tts_cache.popitem(last=False)
+
+
+async def _tts_full(text: str) -> tuple[bytes, str]:
+    """The whole audio of one line: cache, then Sarvam, then ElevenLabs, then OpenAI."""
     if text in _tts_cache:
-        data, kind = _tts_cache[text]
-        return Response(data, media_type=kind)
+        return _tts_cache[text]
     audio = await _sarvam_tts(text)
     if audio:
-        if len(text) <= 120:
-            _tts_cache[text] = (audio, "audio/wav")
-            while len(_tts_cache) > 300:
-                _tts_cache.popitem(last=False)
-        return Response(audio, media_type="audio/wav")
+        _remember(text, audio, "audio/wav")
+        return audio, "audio/wav"
     audio = await _eleven_tts(text)
     if audio:
-        return Response(audio, media_type="audio/mpeg")
+        return audio, "audio/mpeg"
     key = config.OPENAI_API_KEY()
     if not key:
         raise HTTPException(503, "no key")
@@ -428,13 +426,67 @@ async def tts(request: Request) -> Response:
         payload["instructions"] = config.OPENAI_TTS_STYLE()
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.post(f"{config.OPENAI_BASE_URL()}/audio/speech", headers={"Authorization": f"Bearer {key}"},
-                                  json=payload)
+            r = await client.post(f"{config.OPENAI_BASE_URL()}/audio/speech", headers={"Authorization": f"Bearer {key}"}, json=payload)
     except httpx.HTTPError:
         raise HTTPException(502, "tts unreachable")
     if r.status_code != 200:
         raise HTTPException(502, "tts failed")
-    return Response(r.content, media_type="audio/mpeg")
+    return r.content, "audio/mpeg"
+
+
+@app.post("/api/tts")
+async def tts(request: Request) -> Response:
+    limit(request, "tts", config.MAX_TTS_PER_DAY())
+    body = await request.json()
+    text = str(body.get("text") or "").strip()[:600]
+    if not text:
+        raise HTTPException(400, "empty")
+    data, kind = await _tts_full(text)
+    return Response(data, media_type=kind)
+
+
+@app.get("/api/tts/stream")
+async def tts_stream(request: Request, text: str = "") -> Response:
+    """The voice while it is still being made: the browser starts playing after the first bytes (about 0.6 s) instead of waiting for the
+    whole sentence. Falls back to the whole-clip path when the streaming voice is not available."""
+    limit(request, "tts", config.MAX_TTS_PER_DAY())
+    text = text.strip()[:600]
+    if not text:
+        raise HTTPException(400, "empty")
+    if text in _tts_cache:
+        data, kind = _tts_cache[text]
+        return Response(data, media_type=kind)
+    for key in sarvam.ordered():
+        client = httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10))
+        try:
+            req = client.build_request("POST", config.SARVAM_URL() + "/stream", headers={"api-subscription-key": key},
+                                       json={"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(),
+                                             "speaker": config.SARVAM_SPEAKER(), "speech_sample_rate": 24000, "output_audio_codec": "mp3"})
+            resp = await client.send(req, stream=True)
+        except httpx.HTTPError:
+            await client.aclose()
+            continue
+        if resp.status_code != 200:
+            if resp.status_code in (401, 402, 403, 429):
+                sarvam.mark_bad(key)
+            await resp.aclose()
+            await client.aclose()
+            continue
+
+        async def body(resp=resp, client=client):
+            chunks: list[bytes] = []
+            try:
+                async for chunk in resp.aiter_bytes():
+                    chunks.append(chunk)
+                    yield chunk
+                _remember(text, b"".join(chunks), "audio/mpeg")
+            finally:
+                await resp.aclose()
+                await client.aclose()
+
+        return StreamingResponse(body(), media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+    data, kind = await _tts_full(text)
+    return Response(data, media_type=kind)
 
 
 @app.get("/")
