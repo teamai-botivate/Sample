@@ -380,7 +380,7 @@ async def _sarvam_tts(text: str) -> bytes | None:
     """Indian-language voice (Sarvam Bulbul): Hindi, English and Hinglish with an Indian accent. Tries the keys of the pool in turn."""
     for key in sarvam.ordered():
         payload = {"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
-                   "speech_sample_rate": 24000}
+                   "speech_sample_rate": 24000, "temperature": config.SARVAM_TEMPERATURE()}
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.post(config.SARVAM_URL(), headers={"api-subscription-key": key}, json=payload)
@@ -470,7 +470,8 @@ async def tts_stream(request: Request, text: str = "") -> Response:
         try:
             req = client.build_request("POST", config.SARVAM_URL() + "/stream", headers={"api-subscription-key": key},
                                        json={"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(),
-                                             "speaker": config.SARVAM_SPEAKER(), "speech_sample_rate": 24000, "output_audio_codec": "mp3"})
+                                             "speaker": config.SARVAM_SPEAKER(), "speech_sample_rate": 24000, "output_audio_codec": "mp3",
+                                             "temperature": config.SARVAM_TEMPERATURE()})
             resp = await client.send(req, stream=True)
         except httpx.HTTPError:
             await client.aclose()

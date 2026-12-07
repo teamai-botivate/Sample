@@ -70,6 +70,7 @@ ELEVENLABS_URL = lambda: env("ELEVENLABS_URL", "https://api.elevenlabs.io/v1")  
 ADMIN_NAME = "Satyendra"
 SARVAM_API_KEY = lambda: env("SARVAM_API_KEY")                               # noqa: E731
 SARVAM_SPEAKER = lambda: env("SARVAM_SPEAKER", "priya")                      # noqa: E731
+SARVAM_TEMPERATURE = lambda: min(1.0, max(0.01, float(env("SARVAM_TEMPERATURE", "0.2") or 0.2)))  # noqa: E731  (lower = every clip sounds more alike)
 SARVAM_MODEL = lambda: env("SARVAM_MODEL", "bulbul:v3")                      # noqa: E731
 SARVAM_URL = lambda: env("SARVAM_URL", "https://api.sarvam.ai/text-to-speech")  # noqa: E731
 SARVAM_STT_URL = lambda: env("SARVAM_STT_URL", "wss://api.sarvam.ai/speech-to-text-realtime/ws")  # noqa: E731
