@@ -533,7 +533,7 @@
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
-  let lastSpoken = "", spokeAt = 0;
+  let lastSpoken = "", spokeAt = 0, lastSent = null;
   const words = (t) => (t || "").toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
   function isEcho(t) {
     if (!lastSpoken || (!speaking && Date.now() - spokeAt > 3000)) return false;
@@ -567,9 +567,17 @@
         clearTimeout(timer); // you are still talking: whatever was waiting to be sent waits for the rest of your sentence
         showCaption((pending + " " + d.transcript).trim());
         if (!d.end_of_turn || !d.turn_is_formatted) return;
-        pending = (pending + " " + d.transcript).trim();
-        // short pause after you finish: if you add more within it, both parts go together as ONE request
-        timer = setTimeout(() => { const t = pending; pending = ""; showCaption(""); if (!t) return; handleUtterance(t); }, 1300);
+        showCaption("");
+        // no waiting: the request goes out the moment you finish. If you add more right after (within 2.5 s) while the agent has
+        // not spoken yet, the first part is dropped and both parts go together as ONE request (the agent never answers half a sentence).
+        const t = d.transcript.trim();
+        if (lastSent && Date.now() - lastSent.at < 2500 && !speaking && busy && !CANCEL_RE.test(words(t).join(" ")) && !STOP_RE.test(words(t).join(" "))) {
+          const joined = lastSent.text + " " + t; lastSent = { text: joined, at: Date.now() };
+          [...$("chat").querySelectorAll(".bubble.user")].pop()?.remove();
+          return handleUtterance(joined);
+        }
+        lastSent = { text: t, at: Date.now() };
+        handleUtterance(t);
       };
       ws.onclose = () => { if (ws === mine && live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
       await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("Could not open the listening connection")); });

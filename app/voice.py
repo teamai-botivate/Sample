@@ -47,6 +47,6 @@ async def make_session(conn: sqlite3.Connection) -> dict[str, Any]:
         "sample_rate": 16000, "encoding": "pcm_s16le", "speech_model": config.SPEECH_MODEL(), "format_turns": "true",
         "keyterms_prompt": json.dumps(keyterms(conn)), "token": token,
         # wait a little longer before deciding the speaker has finished (people pause in the middle of a sentence)
-        "min_end_of_turn_silence_when_confident": 700, "max_turn_silence": 2200, "end_of_turn_confidence_threshold": 0.6,
+        "min_end_of_turn_silence_when_confident": 450, "max_turn_silence": 2000, "end_of_turn_confidence_threshold": 0.6,
     }
     return {"ok": True, "url": f"{config.ASSEMBLYAI_WS_URL()}?{urlencode(params)}", "expires_in": TOKEN_SECONDS}
