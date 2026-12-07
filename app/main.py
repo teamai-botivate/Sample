@@ -1,6 +1,7 @@
 """Autorocket AI Agent sample: FastAPI app (API + the static demo UI). Run: uvicorn app.main:app"""
 from __future__ import annotations
 
+import re
 import base64
 
 import asyncio
@@ -373,6 +374,17 @@ async def ops_apply(request: Request) -> dict[str, Any]:
     return res
 
 
+_DAYS = {"Mon": "Monday", "Tue": "Tuesday", "Tues": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday", "Thur": "Thursday", "Thurs": "Thursday", "Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday"}
+_MONTHS = {"Jan": "January", "Feb": "February", "Mar": "March", "Apr": "April", "Jun": "June", "Jul": "July", "Aug": "August", "Sep": "September", "Sept": "September", "Oct": "October", "Nov": "November", "Dec": "December"}
+
+
+def speakable(text: str) -> str:
+    """What the voice should say: short day and month names are spelled out ('Thu' would be read as the Hindi word 'thu')."""
+    text = re.sub(r"\b(" + "|".join(_DAYS) + r")\b(?=[,.]?\s+\d)", lambda m: _DAYS[m.group(1)], text)
+    text = re.sub(r"(?<=\d )(" + "|".join(_MONTHS) + r")\b", lambda m: _MONTHS[m.group(1)], text)
+    return text
+
+
 _tts_cache: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()  # repeated short lines ("Ji sir.", greetings) are made once
 
 
@@ -450,7 +462,7 @@ async def tts(request: Request) -> Response:
     text = str(body.get("text") or "").strip()[:600]
     if not text:
         raise HTTPException(400, "empty")
-    data, kind = await _tts_full(text)
+    data, kind = await _tts_full(speakable(text))
     return Response(data, media_type=kind)
 
 
@@ -459,7 +471,7 @@ async def tts_stream(request: Request, text: str = "") -> Response:
     """The voice while it is still being made: the browser starts playing after the first bytes (about 0.6 s) instead of waiting for the
     whole sentence. Falls back to the whole-clip path when the streaming voice is not available."""
     limit(request, "tts", config.MAX_TTS_PER_DAY())
-    text = text.strip()[:600]
+    text = speakable(text.strip()[:600])
     if not text:
         raise HTTPException(400, "empty")
     if text in _tts_cache:
