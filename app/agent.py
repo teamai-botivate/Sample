@@ -39,6 +39,7 @@ class Session:
     id: str
     messages: list[dict[str, Any]] = field(default_factory=list)
     pending: list[dict[str, Any]] = field(default_factory=list)  # prepared tasks waiting for the user's yes: [{"draft":..., "card":...}]
+    lost_now: bool = False  # the model tried to confirm but nothing is prepared at all
     recap_now: bool = False  # the model tried to confirm in the same turn it prepared: the server reads the recap itself
     presented_turn: int | None = None
     turn: int = 0
@@ -239,6 +240,10 @@ ACKED_NOTE = ("\nNOTE: a short 'Ji sir.' acknowledgement has ALREADY been spoken
               "acknowledgement word; go straight to the specific part (what you are doing, or the answer).")
 
 
+# the model assigns tasks through prepare_tasks only (one call does everything); the form-filling helper stays for the app itself
+TOOLS = [t for t in TOOLS if t["function"]["name"] != "update_form"]
+
+
 def system_prompt(conn: sqlite3.Connection) -> str:
     today = config.today_ist()
     from datetime import datetime, timedelta
@@ -261,7 +266,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
         "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ko GST ka task, kal ke liye.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
-        "0b. While you collect a task, call update_form as soon as you learn a field so the user watches the form fill; a found employee is filled automatically.\n"
+        "0b. Assign tasks ONLY with prepare_tasks (it fills the form for the user to watch). Never recap a task or ask 'confirm' unless prepare_tasks returned ok in this same turn.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
         "3. When you have employee, title and date, call prepare_task, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, kal tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
@@ -606,6 +611,8 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
             _step(emit, sid, "Creating the task", "error", "Nothing was shown for approval yet")
             if session.pending and session.presented_turn == session.turn:
                 session.recap_now = True  # prepared in this very turn: the server asks the user itself, no retry loop
+            elif not session.pending:
+                session.lost_now = True  # nothing is prepared: ask for the details instead of a confusing answer
             return {"ok": False, "guard": True, "error": "There is no draft the user has seen and answered. Do NOT retry in this turn: recap the prepared task(s) and ask the user to confirm."}
         return create_now(conn, session, "agent", emit, sid)
     if name == "propose_change":
@@ -737,9 +744,32 @@ TECH_MESSAGE = ("Sir, abhi kuch technical issue aa raha hai. Main ye technical t
                 "Aap thodi der baad try kijiye, ya koi aur kaam bol dijiye. Lagta hai ek saath kai kaam nahi ho pa rahe.")
 
 
-def recap_line(pending: list[dict[str, Any]]) -> str:
+def recap_line(pending: list[dict[str, Any]], turn: int = 0) -> str:
     parts = [f"{p['draft']['employee']} ko {p['draft']['title']}, {p['draft']['due_label']} tak" for p in pending]
-    return " aur ".join(parts) + ". De du sir?"
+    return " aur ".join(parts) + ". " + ["De du sir?", "Kar du sir?", "Bana du sir?", "Theek hai sir?"][turn % 4]
+
+
+def _quick_reply(session: Session, outcomes: list[tuple[str, dict[str, Any]]]) -> str:
+    """When the tools alone settle the matter (tasks prepared without any problem, or tasks just created), the reply is built from the data
+    and no second model round is needed. Anything unusual (problems, warnings, questions) still goes back to the model."""
+    names = {n for n, _ in outcomes}
+    if not outcomes:
+        return ""
+    if names <= {"prepare_tasks", "prepare_task"} and session.pending:
+        for n, r in outcomes:
+            if not r.get("ok") or r.get("problems") or r.get("warnings"):
+                return ""
+            if any(p.get("warnings") for p in r.get("prepared", []) if isinstance(p, dict) and "warnings" in p):
+                return ""
+        return recap_line(session.pending, session.turn)
+    if names == {"confirm_task"}:
+        r = outcomes[-1][1]
+        made = r.get("created_tasks") or []
+        if r.get("ok") and made and not r.get("failed"):
+            who = " aur ".join(dict.fromkeys(t["assignee"] for t in made))
+            codes = ", ".join(t["code"] for t in made)
+            return [f"Ho gaya sir. {who} ko task mil gaya ({codes}).", f"Done sir, {who} ko task assign ho gaya ({codes}).", f"Theek hai sir, ho gaya. {who} ko {codes} assign kar diya."][session.turn % 3]
+    return ""
 
 
 def _tech_trouble(conn: sqlite3.Connection, session: Session, emit: Emit, why: str) -> None:
@@ -806,6 +836,7 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
             said_first = (msg.get("content") or "").strip()
             if said_first and not streamed["any"]:  # the short "one second, checking..." line: spoken right away, while the tools run
                 emit({"type": "say", "text": said_first, "lang": language_of(said_first), "progress": True})
+            outcomes: list[tuple[str, dict[str, Any]]] = []
             for call in calls:
                 if session.cancel:  # every tool call needs an answer in the history, so the rest are answered as cancelled
                     session.messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps({"ok": False, "error": "cancelled by the user"})})
@@ -822,15 +853,27 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                     result = execute_tool(conn, session, fn.get("name", ""), args, emit, n)
                 except Exception:  # a failing tool must still get an answer in the history (the API refuses a tool call without one)
                     result = {"ok": False, "error": "that step failed, please try again"}
+                outcomes.append((fn.get("name", ""), result))
                 if result.get("ok") is False and ("error" in result or result.get("guard")):
                     failures += 1
                     last_error = f"{fn.get('name', '')}: {result.get('error', '')}"
                 session.messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(result, default=str)[:3000]})
-            if session.recap_now:  # it tried to confirm what it had just prepared: ask the user ourselves instead of looping
-                session.recap_now = False
-                said = recap_line(session.pending)
+            if session.lost_now:
+                session.lost_now = False
+                said = "Sir, abhi mere paas koi task taiyar nahi hai. Kisko, kaun sa task aur kab tak, ek baar bata dijiye."
                 emit({"type": "say", "text": said, "lang": "en"})
                 session.messages.append({"role": "assistant", "content": said})
+                return
+            if session.recap_now:  # it tried to confirm what it had just prepared: ask the user ourselves instead of looping
+                session.recap_now = False
+                said = recap_line(session.pending, session.turn)
+                emit({"type": "say", "text": said, "lang": "en"})
+                session.messages.append({"role": "assistant", "content": said})
+                return
+            quick = _quick_reply(session, outcomes)
+            if quick:  # the answer is already known from the data: say it now, no second model round (saves 1-2 seconds)
+                emit({"type": "say", "text": quick, "lang": "en"})
+                session.messages.append({"role": "assistant", "content": quick})
                 return
             if failures >= 2:  # two failed steps in one turn: stop here, do not make the user wait through more retries
                 _tech_trouble(conn, session, emit, "repeated tool failures: " + last_error)

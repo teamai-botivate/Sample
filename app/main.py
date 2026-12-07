@@ -240,13 +240,22 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
                 ended["v"] = True
                 queue.put_nowait({"type": "done"})
                 return
+            t0 = time.time()
+            marks: dict[str, float] = {}
+
+            def emit(ev: dict[str, Any]) -> None:
+                if ev.get("type") == "say" and "first_say" not in marks:
+                    marks["first_say"] = time.time() - t0
+                queue.put_nowait(ev)
+
             try:
-                await agent.run_turn(_conn, session, text, queue.put_nowait, _llm_override["llm"])
+                await agent.run_turn(_conn, session, text, emit, _llm_override["llm"])
             except Exception:  # never leave the screen hanging
                 queue.put_nowait({"type": "error", "kind": "other", "message": "Something went wrong. Please try again."})
             finally:
                 ended["v"] = True
                 queue.put_nowait({"type": "done"})
+                print(f"agent turn: first words after {marks.get('first_say', -1):.1f}s, finished after {time.time() - t0:.1f}s (model {config.OPENAI_MODEL()})", flush=True)
 
     task = asyncio.create_task(worker())
 

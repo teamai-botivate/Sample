@@ -294,12 +294,12 @@ class MultiTaskAndTroubleTests(unittest.TestCase):
         d = self.day(3)
         self.turn("x", [[("prepare_task", {"title": "GST Challan", "employee_id": 2, "due_date": d}), ("confirm_task", {})], "never used"])
         said = [e["text"] for e in self.ev if e["type"] == "say"]
-        self.assertTrue(said and "De du sir?" in said[-1] and "GST Challan" in said[-1])
+        self.assertTrue(said and any(q in said[-1] for q in ("De du sir?", "Kar du sir?", "Bana du sir?", "Theek hai sir?")) and "GST Challan" in said[-1])
         self.assertNotIn("created", [e["type"] for e in self.ev])
         self.assertEqual(len(self.s.pending), 1)  # still waiting for the user's yes
 
     def test_repeated_failures_stop_with_a_plain_message_and_a_log_note(self):
-        self.turn("x", [[("confirm_task", {})], [("confirm_task", {})], [("confirm_task", {})], "never used"])
+        self.turn("x", [[("no_such_tool", {}), ("another_missing_tool", {})], "never used"])
         said = [e["text"] for e in self.ev if e["type"] == "say"]
         self.assertIn("technical", said[-1])
         self.assertTrue(db.rows(self.c, "SELECT 1 FROM audit WHERE action = 'agent.trouble'"))
