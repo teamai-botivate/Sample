@@ -282,7 +282,7 @@ async def agent_confirm(session: agent.Session = Depends(session_for)) -> dict[s
             raise HTTPException(422, res["error"])
         session.messages.append({"role": "user", "content": "[The user pressed Confirm. The task was created.]"})
         session.messages.append({"role": "assistant", "content": "Done, the task is created."})
-        return {**res, "kind": "task"}
+        return {**res, "kind": "task", "created": res.get("created_tasks", [])}
 
 
 @app.post("/api/agent/stop")
@@ -294,7 +294,7 @@ async def agent_stop(request: Request, session: agent.Session = Depends(session_
         body = {}
     session.cancel = True
     if body.get("cancel_draft"):
-        session.draft = None
+        session.pending = []
         session.presented_turn = None
         session.change = None
         session.change_turn = None
@@ -304,7 +304,7 @@ async def agent_stop(request: Request, session: agent.Session = Depends(session_
 @app.post("/api/agent/cancel")
 async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
     async with session.lock:
-        session.draft = None
+        session.pending = []
         session.presented_turn = None
         session.change = None
         session.change_turn = None
@@ -315,7 +315,7 @@ async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[st
 async def agent_reset(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
     async with session.lock:
         session.messages.clear()
-        session.draft = None
+        session.pending = []
         session.presented_turn = None
         session.change = None
         session.change_turn = None

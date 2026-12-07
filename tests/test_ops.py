@@ -252,3 +252,54 @@ class SarvamKeyPoolTests(unittest.TestCase):
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+
+class MultiTaskAndTroubleTests(unittest.TestCase):
+    def setUp(self):
+        import asyncio as _a, json as _j
+        self.asyncio, self.json = _a, _j
+        self.c = db.connect(":memory:"); db.seed(self.c); self.s = agent.Session("m"); self.ev = []
+
+    def llm(self, steps):
+        it, js = iter(steps), self.json
+        async def f(messages, tool_defs):
+            st = next(it)
+            if isinstance(st, str):
+                return {"role": "assistant", "content": st}
+            return {"role": "assistant", "content": None, "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": js.dumps(a)}} for i, (n, a) in enumerate(st)]}
+        return f
+
+    def turn(self, text, steps):
+        self.asyncio.run(agent.run_turn(self.c, self.s, text, self.ev.append, self.llm(steps)))
+
+    def day(self, n):
+        from datetime import datetime, timedelta
+        d = datetime.strptime(config.today_ist(), "%Y-%m-%d") + timedelta(days=n)
+        while d.weekday() >= 5 or any(tools.blocking_reason(self.c, e, d.strftime("%Y-%m-%d")) for e in (2, 6)):
+            d += timedelta(days=1)
+        return d.strftime("%Y-%m-%d")
+
+    def test_two_tasks_one_yes_creates_both(self):
+        d = self.day(3)
+        self.turn("Roshan ko GST aur Ashok ko quotation", [[("prepare_task", {"title": "GST Challan", "employee_id": 2, "due_date": d}),
+                                                           ("prepare_task", {"title": "Quotation lena", "employee_id": 6, "due_date": d})], "Dono tasks de du sir?"])
+        appr = [e for e in self.ev if e["type"] == "approval"][-1]
+        self.assertEqual(len(appr["cards"]), 2)
+        self.assertEqual(len(self.s.pending), 2)
+        self.turn("haan", [[("confirm_task", {})], "Ho gaya"])
+        self.assertEqual(len([e for e in self.ev if e["type"] == "created"]), 2)
+        self.assertEqual(self.s.pending, [])
+
+    def test_confirm_in_same_turn_gets_a_recap_not_a_loop(self):
+        d = self.day(3)
+        self.turn("x", [[("prepare_task", {"title": "GST Challan", "employee_id": 2, "due_date": d}), ("confirm_task", {})], "never used"])
+        said = [e["text"] for e in self.ev if e["type"] == "say"]
+        self.assertTrue(said and "De du sir?" in said[-1] and "GST Challan" in said[-1])
+        self.assertNotIn("created", [e["type"] for e in self.ev])
+        self.assertEqual(len(self.s.pending), 1)  # still waiting for the user's yes
+
+    def test_repeated_failures_stop_with_a_plain_message_and_a_log_note(self):
+        self.turn("x", [[("confirm_task", {})], [("confirm_task", {})], [("confirm_task", {})], "never used"])
+        said = [e["text"] for e in self.ev if e["type"] == "say"]
+        self.assertIn("technical", said[-1])
+        self.assertTrue(db.rows(self.c, "SELECT 1 FROM audit WHERE action = 'agent.trouble'"))

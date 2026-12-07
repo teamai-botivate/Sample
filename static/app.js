@@ -394,16 +394,18 @@
     el.innerHTML = `<i>${ICON[ev.status] || "•"}</i><span>${esc(ev.label)}${ev.detail ? `<small>${esc(ev.detail)}</small>` : ""}</span>`;
     $("steps").scrollTop = 1e6;
   }
-  function renderApproval(c) {
-    const a = $("approval");
+  function renderApproval(input) {
+    const cards = Array.isArray(input) ? input : [input];
+    const a = $("approval"), blocked = cards.some((c) => c.blocked), danger = cards.some((c) => c.danger);
     a.classList.remove("hidden");
-    a.innerHTML = `<h4>${esc(c.heading)}: ${esc(c.title)}</h4><dl>${c.rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>${c.warnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}<div class="btns"><button class="btn ${c.danger ? "danger" : "primary"}" id="apOk" ${c.blocked ? "disabled" : ""}>Confirm</button><button class="btn" id="apNo">Cancel</button></div>`;
+    const one = (c) => `<h4>${esc(c.heading)}: ${esc(c.title)}</h4><dl>${c.rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>${c.warnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}`;
+    a.innerHTML = cards.map(one).join('<hr class="apsep">') + `<div class="btns"><button class="btn ${danger ? "danger" : "primary"}" id="apOk" ${blocked ? "disabled" : ""}>${cards.length > 1 ? `Confirm all (${cards.length})` : "Confirm"}</button><button class="btn" id="apNo">Cancel</button></div>`;
     $("apOk").onclick = async () => {
       $("apOk").disabled = true;
       const r = await api("/api/agent/confirm", { method: "POST" });
       const j = await r.json();
       if (!r.ok) { bubble("err", j.detail || "Could not save"); $("apOk").disabled = false; return; }
-      if (j.kind === "change") onChanged(j.areas, j.summary); else onCreated(j.task);
+      if (j.kind === "change") onChanged(j.areas, j.summary); else for (const t of j.created && j.created.length ? j.created : [j.task]) await onCreated(t);
     };
     $("apNo").onclick = async () => { await api("/api/agent/cancel", { method: "POST" }); a.classList.add("hidden"); bubble("ai", "Okay, cancelled. Nothing was changed."); };
   }
@@ -416,7 +418,7 @@
   async function onCreated(t) {
     $("approval").classList.add("hidden");
     clearForm(); document.querySelectorAll(".filled").forEach((n) => n.classList.remove("filled"));
-    bubble("ai", `Done. ${t.code} is assigned to ${t.assignee}, due ${t.due_date}. They have been notified.`);
+    bubble("ai", `Ho gaya sir. ${t.code}: ${t.assignee} ko task assign ho gaya, ${t.due_date} tak. Unhe notification bhej di.`);
     msg(`Task ${t.code} assigned to ${t.assignee} by the AI Agent.`, "ok");
     await loadRecent(); flashRow(t.code); if (!$("page-tasks").classList.contains("hidden")) loadTasks();
   }
@@ -474,7 +476,7 @@
           else if (ev.type === "changed") { await Promise.all(fills); if (!stale()) { $("approval").classList.add("hidden"); refreshAfter(ev.areas, ev.summary); } }
           else if (ev.type === "choices") setChips(ev.options);
           else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
-          else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.card); }
+          else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.cards || ev.card); }
           else if (ev.type === "say" && ev.part) { // the reply arrives sentence by sentence: shown and spoken at once
             let b = document.getElementById("say-" + ev.id);
             if (!b) { b = bubble("ai", ""); b.id = "say-" + ev.id; }

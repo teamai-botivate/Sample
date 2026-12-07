@@ -269,3 +269,5 @@ html,body{max-width:100%;overflow-x:hidden}
 .caption{margin:0 14px 6px;padding:6px 10px;border-radius:10px;background:var(--soft,#f1f3f9);color:var(--mute);font-size:12.5px;font-style:italic;max-height:3.6em;overflow:hidden}
 .caption.hidden{display:none}
 @media(max-width:900px){.caption{margin:0 12px 6px}}
+
+.apsep{border:0;border-top:1px dashed var(--line,#d9dde8);margin:8px 0}
