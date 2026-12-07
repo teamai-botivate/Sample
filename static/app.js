@@ -535,14 +535,57 @@
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
   let lastSpoken = "", spokeAt = 0, lastSent = null;
   const words = (t) => (t || "").toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  // a rough sound-alike form of a word (Devanagari or Roman): consonants only. The agent's own voice can come back through the speaker as
+  // Hindi letters while what it said is in Roman letters, so the two are compared by sound, not by spelling.
+  const DEV = { "क": "k", "ख": "k", "ग": "g", "घ": "g", "च": "c", "छ": "c", "ज": "j", "झ": "j", "ट": "t", "ठ": "t", "ड": "d", "ढ": "d", "त": "t", "थ": "t", "द": "d", "ध": "d", "न": "n", "ण": "n", "प": "p", "फ": "p", "ब": "b", "भ": "b", "म": "m", "र": "r", "ल": "l", "व": "v", "श": "s", "ष": "s", "स": "s", "ड़": "d", "ढ़": "d", "क़": "k", "ख़": "k", "ग़": "g", "ज़": "j", "फ़": "p" };
+  function skel(w) {
+    let o = "";
+    for (const ch of w.normalize("NFC")) o += DEV[ch] || (/[a-z]/.test(ch) ? ({ q: "k", w: "v", z: "j", f: "p", x: "ks", c: "k" }[ch] || ch) : "");
+    return o.replace(/[aeiouyh]/g, "").replace(/(.)+/g, "$1");
+  }
+  const sounds = (t) => words(t).map(skel).filter((x) => x.length > 0);
   function isEcho(t) {
     if (!lastSpoken || (!speaking && Date.now() - spokeAt > 3000)) return false;
     const w = words(t); if (w.length < 2) return false;
-    const heard = new Set(words(lastSpoken));
-    return w.filter((x) => heard.has(x)).length / w.length >= (w.length <= 3 ? 1 : 0.7);
+    const heard = new Set(words(lastSpoken)), heardSnd = new Set(sounds(lastSpoken));
+    const ok = w.filter((x) => heard.has(x) || (skel(x) && heardSnd.has(skel(x)))).length;
+    return ok / w.length >= (w.length <= 3 ? 1 : 0.7);
   }
   function showCaption(t) { const c = $("caption"); c.textContent = t ? "🎙 " + t : ""; c.classList.toggle("hidden", !t); }
   $("liveBtn").addEventListener("click", () => (live ? stopLive() : startLive()));
+  async function openToken(engine) {
+    const r = await api("/api/voice/token" + (engine ? "?engine=" + engine : ""));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || "Voice is not available");
+    return j;
+  }
+  async function openSocket(j) {
+    const sarvam = j.engine === "sarvam";
+    const sock = new WebSocket(sarvam ? (location.protocol === "https:" ? "wss://" : "ws://") + location.host + j.url : j.url);
+    sock.binaryType = "arraybuffer";
+    await new Promise((res, rej) => { sock.onopen = res; sock.onerror = () => rej(new Error("Could not open the listening connection")); });
+    if (sarvam) await new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("slow")), 6000); sock.onmessage = () => { clearTimeout(t); res(); }; sock.onclose = () => { clearTimeout(t); rej(new Error("closed")); }; });
+    return sock;
+  }
+  // what the listener heard: text so far (final = you finished the sentence)
+  function heard(raw, final) {
+    const text = (raw || "").trim();
+    if (!text) return;
+    if (isEcho(text)) return; // the agent's own voice coming back through the speaker
+    if (speaking && words(text).length >= 2) interrupt(); // you started talking: the agent stops and listens (barge-in)
+    showCaption(text);
+    if (!final) return;
+    showCaption("");
+    // no waiting: the request goes out the moment you finish. If you add more right after (within 2.5 s) while the agent has
+    // not spoken yet, the first part is dropped and both parts go together as ONE request (the agent never answers half a sentence).
+    if (lastSent && Date.now() - lastSent.at < 2500 && !speaking && busy && !CANCEL_RE.test(words(text).join(" ")) && !STOP_RE.test(words(text).join(" "))) {
+      const joined = lastSent.text + " " + text; lastSent = { text: joined, at: Date.now() };
+      [...$("chat").querySelectorAll(".bubble.user")].pop()?.remove();
+      return handleUtterance(joined);
+    }
+    lastSent = { text, at: Date.now() };
+    handleUtterance(text);
+  }
   let starting = false;
   async function startLive(hello) {
     if (live || starting) return;
@@ -550,37 +593,19 @@
     $("agentNote").textContent = "Connecting the microphone…";
     try {
       ctx = new AudioContext(); ctx.resume(); // created inside the tap, so the browser lets it run
-      const r = await api("/api/voice/token");
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.detail || "Voice is not available");
+      let j = await openToken("");
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
       await ctx.audioWorklet.addModule("/static/voice-worklet.js");
-      ws = new WebSocket(j.url);
+      try { ws = await openSocket(j); }
+      catch (e) { if (j.engine !== "sarvam") throw e; j = await openToken("assembly"); ws = await openSocket(j); } // the Indian-language service is not reachable: use the other one
       const mine = ws;
-      ws.binaryType = "arraybuffer";
       ws.onmessage = (m) => {
         if (ws !== mine) return;
         const d = JSON.parse(m.data);
-        if (d.type !== "Turn" || !d.transcript?.trim()) return;
-        if (isEcho(d.transcript)) return; // the agent's own voice coming back through the speaker
-        if (speaking && words(d.transcript).length >= 2) interrupt(); // you started talking: the agent stops and listens (barge-in)
-        clearTimeout(timer); // you are still talking: whatever was waiting to be sent waits for the rest of your sentence
-        showCaption((pending + " " + d.transcript).trim());
-        if (!d.end_of_turn || !d.turn_is_formatted) return;
-        showCaption("");
-        // no waiting: the request goes out the moment you finish. If you add more right after (within 2.5 s) while the agent has
-        // not spoken yet, the first part is dropped and both parts go together as ONE request (the agent never answers half a sentence).
-        const t = d.transcript.trim();
-        if (lastSent && Date.now() - lastSent.at < 2500 && !speaking && busy && !CANCEL_RE.test(words(t).join(" ")) && !STOP_RE.test(words(t).join(" "))) {
-          const joined = lastSent.text + " " + t; lastSent = { text: joined, at: Date.now() };
-          [...$("chat").querySelectorAll(".bubble.user")].pop()?.remove();
-          return handleUtterance(joined);
-        }
-        lastSent = { text: t, at: Date.now() };
-        handleUtterance(t);
+        if (j.engine === "sarvam") { if (d.event === "transcript.partial" || d.event === "transcript.final") heard(d.text, d.event === "transcript.final"); }
+        else if (d.type === "Turn") heard(d.transcript, d.end_of_turn && d.turn_is_formatted);
       };
       ws.onclose = () => { if (ws === mine && live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
-      await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("Could not open the listening connection")); });
       const src = ctx.createMediaStreamSource(stream);
       node = new AudioWorkletNode(ctx, "voice-pcm");
       node.port.onmessage = (e) => { if (ws?.readyState === 1) ws.send(e.data); };

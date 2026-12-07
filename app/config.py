@@ -70,3 +70,4 @@ SARVAM_API_KEY = lambda: env("SARVAM_API_KEY")                               # n
 SARVAM_SPEAKER = lambda: env("SARVAM_SPEAKER", "priya")                      # noqa: E731
 SARVAM_MODEL = lambda: env("SARVAM_MODEL", "bulbul:v3")                      # noqa: E731
 SARVAM_URL = lambda: env("SARVAM_URL", "https://api.sarvam.ai/text-to-speech")  # noqa: E731
+SARVAM_STT_URL = lambda: env("SARVAM_STT_URL", "wss://api.sarvam.ai/speech-to-text-realtime/ws")  # noqa: E731

@@ -228,3 +228,24 @@ class Http(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SarvamKeyPoolTests(unittest.TestCase):
+    def test_keys_are_collected_and_a_bad_one_goes_last(self):
+        import os
+        from app import sarvam
+        saved = {k: os.environ.get(k) for k in ("SARVAM_API_KEY", "SARVAM_API_KEY_2", "SARVAM_API_KEYS")}
+        try:
+            os.environ["SARVAM_API_KEY"], os.environ["SARVAM_API_KEY_2"], os.environ["SARVAM_API_KEYS"] = "a", "b", "b, c"
+            self.assertEqual(sarvam.keys(), ["a", "b", "c"])
+            sarvam.mark_bad("a")
+            for _ in range(6):
+                self.assertEqual(sarvam.ordered()[-1], "a")  # the failing key is tried last
+            self.assertEqual(set(sarvam.ordered()), {"a", "b", "c"})
+        finally:
+            sarvam._bad.clear()
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v

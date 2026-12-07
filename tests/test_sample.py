@@ -169,7 +169,10 @@ class Api(unittest.TestCase):
         self.assertEqual(c.get("/").status_code, 200)
         self.assertEqual(c.get("/api/employees?department_id=2").json()["department"], "Accounts")
         self.assertEqual(c.get("/api/employees/2").json()["name"], "Roshan Kumar")
-        self.assertEqual(c.get("/api/voice/token").status_code, 503)
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SARVAM_API_KEY": "", "ASSEMBLYAI_API_KEY": ""}):
+            self.assertEqual(c.get("/api/voice/token").status_code, 503)
         main._llm_override["llm"] = script([[("list_tasks", {"employee_id": 2, "status": "pending"})], "Roshan has some pending."])
         r = c.post("/api/agent/message", json={"text": "pending?"}, headers={"X-Session": "a"})
         evs = [json.loads(l[6:]) for l in r.text.split("\n\n") if l.startswith("data: ")]

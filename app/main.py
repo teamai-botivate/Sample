@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 
 import asyncio
+import websockets
+import secrets
 import json
 import time
 from collections import OrderedDict, defaultdict, deque
@@ -11,11 +13,11 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import WebSocket, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, config, db, ops, tools, voice
+from . import sarvam, agent, config, db, ops, tools, voice
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
@@ -77,7 +79,7 @@ def status(request: Request) -> dict[str, Any]:
     return {
         "ai": bool(config.OPENAI_API_KEY()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
         "model": config.OPENAI_MODEL(), "today": config.today_ist(), "admin": config.ADMIN_NAME,
-        "voice": "sarvam" if config.SARVAM_API_KEY() else "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
+        "voice": "sarvam" if sarvam.available() else "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
     }
 
 
@@ -127,13 +129,95 @@ def reset(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
+_stt_tickets: dict[str, float] = {}
+
+
 @app.get("/api/voice/token")
-async def voice_token(request: Request) -> dict[str, Any]:
+async def voice_token(request: Request, engine: str = "") -> dict[str, Any]:
     limit(request, "voice", config.MAX_TOKENS_PER_DAY())
+    if sarvam.available() and engine != "assembly":
+        now = time.time()
+        for t in [t for t, exp in _stt_tickets.items() if exp < now]:
+            _stt_tickets.pop(t, None)
+        ticket = secrets.token_urlsafe(16)
+        _stt_tickets[ticket] = now + 60  # one use, one minute: the listening socket is only for people who got it from here
+        return {"ok": True, "engine": "sarvam", "url": f"/ws/stt?t={ticket}", "expires_in": 60}
     res = await voice.make_session(_conn)
     if not res["ok"]:
         raise HTTPException(503, res["error"])
-    return res
+    return {**res, "engine": "assemblyai"}
+
+
+@app.websocket("/ws/stt")
+async def stt_ws(ws: WebSocket) -> None:
+    """Browser <-> Sarvam live listening. The browser sends 16 kHz PCM; this server adds the key and passes Sarvam's events back."""
+    ticket = ws.query_params.get("t", "")
+    if _stt_tickets.pop(ticket, 0) < time.time():
+        await ws.close(4003)
+        return
+    await ws.accept()
+    up = None
+    first = ""
+    url = voice.sarvam_url(_conn)
+    for key in sarvam.ordered():
+        conn = None
+        try:
+            conn = await websockets.connect(url, additional_headers={"API-SUBSCRIPTION-KEY": key}, open_timeout=8, max_size=2**20)
+            first = await asyncio.wait_for(conn.recv(), 8)  # a bad key is only reported after connecting: the first message tells
+            first = first if isinstance(first, str) else first.decode("utf-8", "ignore")
+            try:
+                ev = json.loads(first)
+            except ValueError:
+                ev = {}
+            if ev.get("event") == "error":
+                if ev.get("code") in ("invalid_subscription_key", "quota_exceeded", "rate_limit") or ev.get("status_code") in (401, 402, 403, 429):
+                    sarvam.mark_bad(key)
+                await conn.close()
+                continue
+            up = conn
+            break
+        except websockets.exceptions.InvalidStatus as exc:
+            if exc.response.status_code in (401, 402, 403, 429):
+                sarvam.mark_bad(key)
+        except websockets.exceptions.ConnectionClosed as exc:
+            if getattr(exc, "rcvd", None) and exc.rcvd.code == 1003:
+                sarvam.mark_bad(key)  # invalid key / rate limit / no credit
+        except Exception:
+            pass
+    if up is None:
+        await ws.close(4001)  # the browser then switches to the other listening service
+        return
+    await ws.send_text(first)
+
+    async def to_sarvam() -> None:
+        while True:
+            m = await ws.receive()
+            if m.get("type") == "websocket.disconnect":
+                break
+            if m.get("bytes"):
+                await up.send(json.dumps({"event": "audio_input", "audio": base64.b64encode(m["bytes"]).decode()}))
+            elif m.get("text") is not None:
+                break  # any text from the browser means: finish
+        await up.send(json.dumps({"event": "end"}))
+
+    async def to_browser() -> None:
+        async for m in up:
+            await ws.send_text(m if isinstance(m, str) else m.decode("utf-8", "ignore"))
+
+    tasks = [asyncio.create_task(to_sarvam()), asyncio.create_task(to_browser())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        try:
+            await up.close()
+        except Exception:
+            pass
+        try:
+            await ws.close()
+        except Exception:
+            pass
 
 
 @app.post("/api/agent/message")
@@ -279,20 +363,20 @@ async def ops_apply(request: Request) -> dict[str, Any]:
 
 
 async def _sarvam_tts(text: str) -> bytes | None:
-    """Indian-language voice (Sarvam Bulbul): Hindi, English and Hinglish with an Indian accent; None if not set or it fails."""
-    key = config.SARVAM_API_KEY()
-    if not key:
-        return None
-    payload = {"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
-               "speech_sample_rate": 24000}
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.post(config.SARVAM_URL(), headers={"api-subscription-key": key}, json=payload)
-        if r.status_code != 200:
-            return None
-        return base64.b64decode(r.json()["audios"][0]) or None
-    except (httpx.HTTPError, KeyError, IndexError, ValueError):
-        return None
+    """Indian-language voice (Sarvam Bulbul): Hindi, English and Hinglish with an Indian accent. Tries the keys of the pool in turn."""
+    for key in sarvam.ordered():
+        payload = {"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
+                   "speech_sample_rate": 24000}
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r = await client.post(config.SARVAM_URL(), headers={"api-subscription-key": key}, json=payload)
+            if r.status_code == 200:
+                return base64.b64decode(r.json()["audios"][0]) or None
+            if r.status_code in (401, 402, 403, 429):
+                sarvam.mark_bad(key)  # no credit / rate limit / invalid: use the next key
+        except (httpx.HTTPError, KeyError, IndexError, ValueError):
+            continue
+    return None
 
 
 async def _eleven_tts(text: str) -> bytes | None:

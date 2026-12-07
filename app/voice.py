@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from . import config, db
+from . import config, db, sarvam
 
 TOKEN_SECONDS = 300
 
@@ -50,3 +50,11 @@ async def make_session(conn: sqlite3.Connection) -> dict[str, Any]:
         "min_end_of_turn_silence_when_confident": 450, "max_turn_silence": 2000, "end_of_turn_confidence_threshold": 0.6,
     }
     return {"ok": True, "url": f"{config.ASSEMBLYAI_WS_URL()}?{urlencode(params)}", "expires_in": TOKEN_SECONDS}
+
+
+def sarvam_url(conn: sqlite3.Connection) -> str:
+    """The Sarvam live-listening address (the server keeps the key; the browser talks to /ws/stt on this server)."""
+    terms = [t for t in keyterms(conn) if len(t) <= 64][:50]
+    params = {"language_code": "hi-IN", "stream_type": "fast", "mode": "codemix", "silence_duration_ms": 500, "sample_rate": 16000,
+              "keyterms": json.dumps(terms)}
+    return f"{config.SARVAM_STT_URL()}?{urlencode(params)}"
