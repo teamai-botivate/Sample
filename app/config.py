@@ -36,7 +36,9 @@ load_dotenv()
 
 OPENAI_API_KEY = lambda: env("OPENAI_API_KEY")                 # noqa: E731  (read at call time: tests and Render can change it)
 ASSEMBLYAI_API_KEY = lambda: env("ASSEMBLYAI_API_KEY")         # noqa: E731
-OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-4o")      # noqa: E731
+OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-5.4-nano")      # noqa: E731  (fastest model that passed all the agent's checks)
+OPENAI_FALLBACK_MODEL = lambda: env("OPENAI_FALLBACK_MODEL", "gpt-4o")  # noqa: E731
+OPENAI_REASONING_EFFORT = lambda: env("OPENAI_REASONING_EFFORT", "none")  # noqa: E731  (no thinking time: only used by the newer model families)
 OPENAI_TTS_MODEL = lambda: env("OPENAI_TTS_MODEL", "tts-1")  # noqa: E731
 OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "nova")    # noqa: E731
 OPENAI_BASE_URL = lambda: env("OPENAI_BASE_URL", "https://api.openai.com/v1")  # noqa: E731

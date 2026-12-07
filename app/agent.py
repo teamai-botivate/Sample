@@ -116,6 +116,34 @@ TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "prepare_tasks",
+            "description": "FASTEST way to assign tasks: give ALL the tasks of the user's message in ONE call, with the employee names as spoken. It finds each employee, checks leave / holiday / weekly off, opens the Assign Task page, fills the form, and shows the approval card(s). It does NOT create anything. No need to call find_employee or check_availability first. The answer lists what was prepared and the problems (ambiguous name, blocked date with the next free date) to tell the user. Then recap ALL prepared tasks in one short sentence and ask once to confirm.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array", "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "employee": {"type": "string", "description": "the name as the user said it (Roman letters)"},
+                                "title": {"type": "string"},
+                                "description": {"type": "string"},
+                                "due_date": {"type": "string", "description": "YYYY-MM-DD"},
+                                "due_time": {"type": "string", "description": "HH:MM, default 09:00"},
+                                "frequency": {"type": "string", "enum": list(tools.FREQUENCIES)},
+                            },
+                            "required": ["employee", "title", "due_date"],
+                        },
+                    },
+                },
+                "required": ["tasks"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "prepare_task",
             "description": "Prepare the task: opens the Assign Task page, fills its form for the user to watch and shows the approval card. It does NOT create the task. Call it when you know the employee (from find_employee), the title and the date. Then recap in one short sentence and ask the user to confirm.",
             "parameters": {
@@ -237,6 +265,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
         "3. When you have employee, title and date, call prepare_task, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, kal tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
+        "3c. To assign tasks ALWAYS use prepare_tasks directly with the names as spoken (all tasks of the message in one call): it finds the employees and checks leave and holidays itself. Do not call find_employee or check_availability before it. Use find_employee only for questions about people.\n"
         "3a. SEVERAL TASKS in one message ('Roshan ko GST aur Ashok ko quotation'): call prepare_task once for EACH task, one after the other in the same step, then give ONE recap of all of them and ask once. After the user's yes call confirm_task ONCE: it creates all waiting tasks. Never say that a task is created before confirm_task returned ok.\n"
         "3b. NEVER call prepare_task and confirm_task in the same turn. If the user says yes but nothing was recapped yet, prepare, recap, and ask. If a tool fails once, try once more with corrected input; if it fails again tell the user in one short sentence that you could not do it and what is needed.\n"
         "4. Call confirm_task only when the user clearly agrees AFTER the recap. If they change something, call prepare_task again. If they say no, call cancel_task.\n"
@@ -254,18 +283,29 @@ def system_prompt(conn: sqlite3.Connection) -> str:
 # ─── the real OpenAI client ──────────────────────────────────────────────────────────────────────
 
 async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]], on_delta: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """The fast model first; if OpenAI does not know it (renamed / switched off) the fallback model answers instead, so the agent never goes silent."""
+    primary, fallback = config.OPENAI_MODEL(), config.OPENAI_FALLBACK_MODEL()
+    try:
+        return await _openai_once(messages, tool_defs, on_delta, primary)
+    except LLMError as err:
+        if err.kind != "model" or not fallback or fallback == primary:
+            raise
+        return await _openai_once(messages, tool_defs, on_delta, fallback)
+
+
+async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]], on_delta: Callable[[str], None] | None, model: str) -> dict[str, Any]:
     """Calls the model with streaming on: the words reach on_delta while they are still being written (so speech can start early)."""
     key = config.OPENAI_API_KEY()
     if not key:
         raise LLMError("key_missing", "The AI key is not set on this server.")
     body = {
-        "model": config.OPENAI_MODEL(), "messages": messages, "tools": tool_defs, "tool_choice": "auto",
+        "model": model, "messages": messages, "tools": tool_defs, "tool_choice": "auto",
         "stream": True,
     }
     if re.match(r"(gpt-5|gpt-6|o\d)", body["model"]):  # newer model families: other parameter names, no temperature, optional reasoning level
         body["max_completion_tokens"] = 500
-        if config.env("OPENAI_REASONING_EFFORT"):
-            body["reasoning_effort"] = config.env("OPENAI_REASONING_EFFORT")
+        if config.OPENAI_REASONING_EFFORT():
+            body["reasoning_effort"] = config.OPENAI_REASONING_EFFORT()
     else:
         body["temperature"], body["max_tokens"] = 0.2, 400
     text_parts: list[str] = []
@@ -278,6 +318,8 @@ async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, A
                 if resp.status_code == 429:
                     raw = (await resp.aread()).decode("utf-8", "ignore").lower()
                     raise LLMError("quota" if "quota" in raw else "rate", "The AI service is busy or out of credit. Please try again in a moment.")
+                if resp.status_code in (400, 404):
+                    raise LLMError("model", "The AI model is not available right now.")
                 if resp.status_code >= 400:
                     raise LLMError("other", "The AI service could not answer right now.")
                 async for line in resp.aiter_lines():
@@ -491,6 +533,49 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         emit({"type": "page", "page": page})
         _step(emit, sid, "Opening the page", "done", PAGE_LABEL.get(page, page))
         return {"ok": True, "page": page}
+    if name == "prepare_tasks":
+        items = [i for i in (args.get("tasks") if isinstance(args.get("tasks"), list) else []) if isinstance(i, dict)][:6]
+        if not items:
+            return {"ok": False, "error": "give a tasks list like [{employee, title, due_date}]"}
+        _step(emit, sid, "Preparing the tasks", "active")
+        session.change = None
+        session.change_turn = None
+        prepared: list[dict[str, Any]] = []
+        problems: list[dict[str, Any]] = []
+        for it in items:
+            who = str(it.get("employee") or it.get("name") or "")
+            found = tools.find_employee(conn, who)
+            if found["status"] != "resolved":
+                choices = [f"{m['name']} ({m['department']})" for m in found["matches"][:4]]
+                if found["status"] == "ambiguous":
+                    emit({"type": "choices", "options": choices})
+                problems.append({"employee": who, "status": found["status"], "choices": choices})
+                continue
+            m = found["matches"][0]
+            check = tools.validate_task(conn, {**it, "employee_id": m["id"]})
+            if check["ok"]:
+                d = check["draft"]
+                key = (d["employee_id"], d["title"].strip().lower())
+                session.pending = [p for p in session.pending if (p["draft"]["employee_id"], p["draft"]["title"].strip().lower()) != key]
+                session.pending.append({"draft": d, "card": approval_card(check)})
+                prepared.append({"employee": d["employee"], "title": d["title"], "due": d["due_label"], "warnings": check["warnings"]})
+            else:
+                issue = {"employee": m["name"], "title": it.get("title"), "issue": "; ".join(check["conflicts"]) or "missing: " + ", ".join(check["missing"])}
+                if check["conflicts"]:
+                    av = tools.check_availability(conn, m["id"], str(it.get("due_date") or ""))
+                    if av.get("next_free_date"):
+                        issue["next_free_date"], issue["next_free_label"] = av["next_free_date"], av.get("next_free_label")
+                problems.append(issue)
+        if session.pending:
+            session.presented_turn = session.turn
+            emit({"type": "page", "page": "assign"})
+            emit(fill_event(session.pending[-1]["draft"]))
+            cards = [p["card"] for p in session.pending]
+            emit({"type": "approval", "card": cards[-1], "cards": cards})
+        _step(emit, sid, "Preparing the tasks", "done" if prepared and not problems else "warn",
+              f"{len(prepared)} ready, waiting for your OK" + (f"; {len(problems)} need attention" if problems else ""))
+        return {"ok": bool(prepared), "prepared": prepared, "problems": problems, "waiting_for_ok": len(session.pending),
+                "next": "tell the user about the problems (if any) and recap ALL waiting tasks in one short sentence, ask once to confirm"}
     if name == "prepare_task":
         _step(emit, sid, "Preparing the draft", "active")
         session.change = None
