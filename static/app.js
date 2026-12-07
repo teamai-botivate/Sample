@@ -445,7 +445,7 @@
   }
 
   let curTurn = 0, curAbort = null, fillEpoch = 0, progressTimer = null;
-  let ackNext = false;
+  let ackNext = false, lastPartial = "";
   async function send(text) {
     text = (text || "").trim();
     if (!text) return;
@@ -596,18 +596,22 @@
     }
     lastSent = { text, at: Date.now() };
     quickAck(text);
+    ackDone = false; lastPartial = "";
     handleUtterance(text);
   }
   // a short, quick acknowledgement the moment you finish (already prepared, so it is instant), but only now and then and never the same one
   // twice in a row, so it sounds like a person and not like a machine saying "Ji sir" every time. The agent is told when one was said.
-  const ACKS = ["Ji sir.", "Haan sir.", "Achha.", "Theek hai sir.", "Bilkul.", "Samjha sir.", "Hmm, achha."]; let lastAck = -1, sinceAck = 9;
+  const ACKS = ["Ji sir.", "Haan sir.", "Achha.", "Theek hai sir.", "Bilkul.", "Samjha sir.", "Haan, dekhta hoon.", "Theek hai, abhi dekhta hoon.", "Achha sir, ek baar dekhta hoon.", "Haan sir, karta hoon."];
+  let lastAck = -1, sinceAck = 9, ackDone = false;
   function quickAck(text) {
+    if (ackDone) return; // already said when you stopped speaking (before the words were final)
     const w = words(text).join(" "), n = words(text).length;
     sinceAck++;
     if (!live || speaking || n < 4 || (n <= 6 && CANCEL_RE.test(w)) || (n <= 5 && STOP_RE.test(w))) return; // short answers like "haan" get a direct reply
-    if (sinceAck < 3 || Math.random() > 0.6) return; // at most one in three turns, and not even every time
+    if (sinceAck < 2 || Math.random() > 0.8) return; // never on two turns in a row
     let k; do { k = Math.floor(Math.random() * ACKS.length); } while (k === lastAck);
-    lastAck = k; sinceAck = 0; ackNext = true; say(ACKS[k]);
+    lastAck = k; sinceAck = 0; ackNext = true; ackDone = true; say(ACKS[k]);
+    setTimeout(() => { ackDone = false; }, 6000); // if the words never become final (noise), the next real sentence may get its own
   }
   let starting = false;
   async function startLive(hello) {
@@ -625,7 +629,10 @@
       ws.onmessage = (m) => {
         if (ws !== mine) return;
         const d = JSON.parse(m.data);
-        if (j.engine === "sarvam") { if (d.event === "transcript.partial" || d.event === "transcript.final") heard(d.text, d.event === "transcript.final"); }
+        if (j.engine === "sarvam") {
+          if (d.event === "transcript.partial" || d.event === "transcript.final") { if (d.event === "transcript.partial" && d.text) lastPartial = d.text; heard(d.text, d.event === "transcript.final"); }
+          else if (d.event === "vad.speech_end" && lastPartial && !isEcho(lastPartial)) quickAck(lastPartial); // you stopped talking: the short reply starts now, not after the text is final
+        }
         else if (d.type === "Turn") heard(d.transcript, d.end_of_turn && d.turn_is_formatted);
       };
       ws.onclose = () => { if (ws === mine && live) { stopLive(); $("agentNote").textContent = "The listening connection closed. Tap Live to start again."; } };
