@@ -303,3 +303,21 @@ class MultiTaskAndTroubleTests(unittest.TestCase):
         said = [e["text"] for e in self.ev if e["type"] == "say"]
         self.assertIn("technical", said[-1])
         self.assertTrue(db.rows(self.c, "SELECT 1 FROM audit WHERE action = 'agent.trouble'"))
+
+
+class WrongPersonSafetyTests(MultiTaskAndTroubleTests):
+    def test_task_for_the_admin_himself_is_refused_unless_asked(self):
+        d = self.day(3)
+        self.turn("Roshan ko GST bol do", [[("prepare_tasks", {"tasks": [{"employee": "Satyendra Admin", "title": "GST Chalan", "due_date": d}]})], "kaun sa Roshan sir?"])
+        self.assertEqual(self.s.pending, [])
+        self.turn("mujhe GST ka task do", [[("prepare_tasks", {"tasks": [{"employee": "Satyendra Admin", "title": "GST Chalan", "due_date": d}]})], "x"])
+        self.assertEqual(len(self.s.pending), 1)
+
+    def test_confirm_must_match_what_is_waiting(self):
+        d = self.day(3)
+        self.turn("a", [[("prepare_tasks", {"tasks": [{"employee": "Ashok Nair", "title": "Quotation", "due_date": d}]})], "x"])
+        self.turn("haan", [[("confirm_task", {"tasks": [{"employee": "Roshan Kumar"}]})], "never used"])
+        self.assertNotIn("created", [e["type"] for e in self.ev])  # nothing created: it does not match
+        self.assertIn("Ashok Nair", [e["text"] for e in self.ev if e["type"] == "say"][-1])
+        self.turn("haan", [[("confirm_task", {"tasks": [{"employee": "Ashok Nair"}]})], "x"])
+        self.assertEqual(len([e for e in self.ev if e["type"] == "created"]), 1)

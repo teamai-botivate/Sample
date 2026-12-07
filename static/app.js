@@ -365,7 +365,7 @@
   function greetText() {
     const h = new Date().getHours(), g = h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
     const ask = { tasks: "Kaunsa task dekhna hai, ya naya assign karna hai?", employees: "Kis employee ki detail dekhni hai, ya kuch badalna hai?", departments: "Kisi department mein kuch badalna hai?", leaves: "Kiski leave lagani ya dekhni hai?", calendar: "Holiday ya weekly off mein kuch badalna hai?" }[curPage] || "Bataiye, kisko task assign karna hai?";
-    return `${g} ${(STATUS && STATUS.admin) || ""} Sir! Main aapka AI assistant hoon. ${ask}`.replace("  ", " ");
+    return `${g} ${(STATUS && STATUS.admin) || ""} Sir! ${ask}`.replace("  ", " ");
   }
   function greet() { bubble("ai", greetText(), true); setChips(["Roshan ko kal GST return ka task do", "Assign a task to Neha Singh for tomorrow", "Roshan Kumar ke kitne pending tasks hain?"]); }
   function bubble(cls, text) {
@@ -415,10 +415,10 @@
     if (summary) bubble("ai", `Done. ${summary}`);
     await refreshAfter(areas, summary);
   }
-  async function onCreated(t) {
+  async function onCreated(t, quiet) { // quiet: the agent itself says it was done, so no second "Ho gaya" bubble
     $("approval").classList.add("hidden");
     clearForm(); document.querySelectorAll(".filled").forEach((n) => n.classList.remove("filled"));
-    bubble("ai", `Ho gaya sir. ${t.code}: ${t.assignee} ko task assign ho gaya, ${t.due_date} tak. Unhe notification bhej di.`);
+    if (!quiet) bubble("ai", `Ho gaya sir. ${t.code}: ${t.assignee} ko task assign ho gaya, ${t.due_date} tak. Unhe notification bhej di.`);
     msg(`Task ${t.code} assigned to ${t.assignee} by the AI Agent.`, "ok");
     await loadRecent(); flashRow(t.code); if (!$("page-tasks").classList.contains("hidden")) loadTasks();
   }
@@ -488,7 +488,7 @@
             if (ev.progress) { if (live) progressTimer = setTimeout(() => say(ev.text), 1800); } // a progress line is spoken only if the work is really slow
             else { clearTimeout(progressTimer); if (live) say(AR.plain(ev.text)); }
           }
-          else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task); }
+          else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task, true); }
           else if (ev.type === "cancelled") $("approval").classList.add("hidden");
           else if (ev.type === "error") bubble("err", ev.message);
         }

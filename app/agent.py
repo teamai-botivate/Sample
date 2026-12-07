@@ -165,8 +165,8 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "confirm_task",
-            "description": "Create the prepared task. ONLY when the user has clearly agreed (yes / haan / kar do / confirm) AFTER you read the recap to them. Never in the same turn as prepare_task.",
-            "parameters": {"type": "object", "properties": {}},
+            "description": "Create the prepared task(s). ONLY when the user has clearly agreed (yes / haan / kar do / confirm) AFTER you read the recap to them. Never in the same turn as prepare_task. List in `tasks` the employee (full name) of every task the user agreed to, exactly as in the recap: the server checks it against what is really waiting, so a wrong task can never be created.",
+            "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object", "properties": {"employee": {"type": "string"}, "title": {"type": "string"}}, "required": ["employee"]}}}, "required": ["tasks"]},
         },
     },
     {
@@ -241,7 +241,7 @@ ACKED_NOTE = ("\nNOTE: a short 'Ji sir.' acknowledgement has ALREADY been spoken
 
 
 # the model assigns tasks through prepare_tasks only (one call does everything); the form-filling helper stays for the app itself
-TOOLS = [t for t in TOOLS if t["function"]["name"] != "update_form"]
+TOOLS = [t for t in TOOLS if t["function"]["name"] not in ("update_form", "prepare_task")]  # prepare_task took an employee id the model could get wrong; prepare_tasks takes the spoken name and the server finds the person
 
 
 def system_prompt(conn: sqlite3.Connection) -> str:
@@ -272,6 +272,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "3. When you have employee, title and date, call prepare_task, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, kal tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
         "3c. To assign tasks ALWAYS use prepare_tasks directly with the names as spoken (all tasks of the message in one call): it finds the employees and checks leave and holidays itself. Do not call find_employee or check_availability before it. Use find_employee only for questions about people.\n"
         "3a. SEVERAL TASKS in one message ('Roshan ko GST aur Ashok ko quotation'): call prepare_task once for EACH task, one after the other in the same step, then give ONE recap of all of them and ask once. After the user's yes call confirm_task ONCE: it creates all waiting tasks. Never say that a task is created before confirm_task returned ok.\n"
+        "3d. Never assign a task to the user himself (Satyendra / Admin) unless he clearly says so ('mujhe', 'mere liye', 'Satyendra ko'). If a name is ambiguous or unknown, ASK which person; never fill in someone else. When you call confirm_task list exactly the employees from your last recap.\n"
         "3b. NEVER call prepare_task and confirm_task in the same turn. If the user says yes but nothing was recapped yet, prepare, recap, and ask. If a tool fails once, try once more with corrected input; if it fails again tell the user in one short sentence that you could not do it and what is needed.\n"
         "4. Call confirm_task only when the user clearly agrees AFTER the recap. If they change something, call prepare_task again. If they say no, call cancel_task.\n"
         "5. Say a task is created only after confirm_task returned ok. If a tool returns an error, tell the user plainly.\n"
@@ -557,6 +558,10 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
                 problems.append({"employee": who, "status": found["status"], "choices": choices})
                 continue
             m = found["matches"][0]
+            if m["id"] == db.CURRENT_USER_ID and not _said_self(session):  # the user is the admin: a task for him only when he asks for it
+                problems.append({"employee": who, "status": "not_requested",
+                                 "note": "that is the logged-in user himself, he did not ask for a task for himself. Ask who he means."})
+                continue
             check = tools.validate_task(conn, {**it, "employee_id": m["id"]})
             if check["ok"]:
                 d = check["draft"]
@@ -585,6 +590,9 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         _step(emit, sid, "Preparing the draft", "active")
         session.change = None
         session.change_turn = None
+        if args.get("employee_id") == db.CURRENT_USER_ID and not _said_self(session):
+            _step(emit, sid, "Preparing the draft", "warn", "That is the logged-in user himself")
+            return {"ok": False, "missing": ["employee"], "conflicts": ["the user did not ask for a task for himself; ask who he means"]}
         check = tools.validate_task(conn, args)
         if check["draft"]:
             emit({"type": "page", "page": "assign"})
@@ -614,6 +622,10 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
             elif not session.pending:
                 session.lost_now = True  # nothing is prepared: ask for the details instead of a confusing answer
             return {"ok": False, "guard": True, "error": "There is no draft the user has seen and answered. Do NOT retry in this turn: recap the prepared task(s) and ask the user to confirm."}
+        if "tasks" in args and not _matches_waiting(session.pending, args.get("tasks")):
+            _step(emit, sid, "Creating the task", "error", "The waiting tasks are not what was agreed")
+            session.recap_now = True  # the server reads out what is REALLY waiting and asks again
+            return {"ok": False, "guard": True, "error": "The tasks you listed are not the tasks that are waiting. Nothing was created. Do not retry: tell the user what is waiting and ask."}
         return create_now(conn, session, "agent", emit, sid)
     if name == "propose_change":
         return _propose_change(conn, session, args, emit, sid)
@@ -742,6 +754,24 @@ def create_now(conn: sqlite3.Connection, session: Session, via: str, emit: Emit 
 
 TECH_MESSAGE = ("Sir, abhi kuch technical issue aa raha hai. Main ye technical team ko bata dunga. "
                 "Aap thodi der baad try kijiye, ya koi aur kaam bol dijiye. Lagta hai ek saath kai kaam nahi ho pa rahe.")
+
+
+def _said_self(session: Session) -> bool:
+    """Did the user's latest message ask for a task for himself?"""
+    for m in reversed(session.messages):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            t = m["content"].lower()
+            return any(w in t for w in ("satyendra", "admin", "mujhe", "mere liye", "mere ko", "myself", "apne liye", "apne aap", "मुझे", "मेरे"))
+    return False
+
+
+def _matches_waiting(pending: list[dict[str, Any]], tasks: Any) -> bool:
+    """The employees the model says the user agreed to must be exactly the employees whose tasks are waiting."""
+    if not isinstance(tasks, list) or not pending:
+        return False
+    said = [str(t.get("employee") or "").lower() for t in tasks if isinstance(t, dict)]
+    names = [p["draft"]["employee"].lower() for p in pending]
+    return all(any(n in s for s in said) for n in names) and all(any(n in s for n in names) for s in said)
 
 
 def recap_line(pending: list[dict[str, Any]], turn: int = 0) -> str:
