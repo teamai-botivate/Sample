@@ -228,12 +228,14 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
     queue: asyncio.Queue = asyncio.Queue()
 
     ended = {"v": False}
+    acked = bool(body.get("acked"))
 
     async def worker() -> None:
         if session.lock.locked():
             session.cancel = True  # the user spoke again while the agent was still working: the old turn stops at its next step
         async with session.lock:
             session.cancel = False
+            session.acked = acked
             if await request.is_disconnected():  # the user already cut in again while this one waited: do not run a stale request
                 ended["v"] = True
                 queue.put_nowait({"type": "done"})
@@ -362,6 +364,9 @@ async def ops_apply(request: Request) -> dict[str, Any]:
     return res
 
 
+_tts_cache: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()  # repeated short lines ("Ji sir.", greetings) are made once
+
+
 async def _sarvam_tts(text: str) -> bytes | None:
     """Indian-language voice (Sarvam Bulbul): Hindi, English and Hinglish with an Indian accent. Tries the keys of the pool in turn."""
     for key in sarvam.ordered():
@@ -402,8 +407,15 @@ async def tts(request: Request) -> Response:
     text = str(body.get("text") or "").strip()[:600]
     if not text:
         raise HTTPException(400, "empty")
+    if text in _tts_cache:
+        data, kind = _tts_cache[text]
+        return Response(data, media_type=kind)
     audio = await _sarvam_tts(text)
     if audio:
+        if len(text) <= 120:
+            _tts_cache[text] = (audio, "audio/wav")
+            while len(_tts_cache) > 300:
+                _tts_cache.popitem(last=False)
         return Response(audio, media_type="audio/wav")
     audio = await _eleven_tts(text)
     if audio:

@@ -234,7 +234,10 @@ class SarvamKeyPoolTests(unittest.TestCase):
     def test_keys_are_collected_and_a_bad_one_goes_last(self):
         import os
         from app import sarvam
-        saved = {k: os.environ.get(k) for k in ("SARVAM_API_KEY", "SARVAM_API_KEY_2", "SARVAM_API_KEYS")}
+        names = ["SARVAM_API_KEY", "SARVAM_API_KEYS"] + [f"SARVAM_API_KEY_{i}" for i in range(2, 9)]
+        saved = {k: os.environ.get(k) for k in names}
+        for k in names:
+            os.environ[k] = ""
         try:
             os.environ["SARVAM_API_KEY"], os.environ["SARVAM_API_KEY_2"], os.environ["SARVAM_API_KEYS"] = "a", "b", "b, c"
             self.assertEqual(sarvam.keys(), ["a", "b", "c"])

@@ -44,6 +44,7 @@ class Session:
     cancel: bool = False
     change: dict[str, Any] | None = None
     change_turn: int | None = None
+    acked: bool = False  # the screen already said a short "Ji sir." for this turn
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -205,6 +206,10 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+ACKED_NOTE = ("\nNOTE: a short 'Ji sir.' acknowledgement has ALREADY been spoken to the user for this message. Do NOT start with 'Ji sir', 'Haan', 'Achha' or any "
+              "acknowledgement word; go straight to the specific part (what you are doing, or the answer).")
+
+
 def system_prompt(conn: sqlite3.Connection) -> str:
     today = config.today_ist()
     from datetime import datetime, timedelta
@@ -304,14 +309,25 @@ class SentenceStream:
     def __init__(self) -> None:
         self.buf = ""
         self.carry = ""  # a list number like "1." waits for its text
+        self.first = True  # the first piece of a reply may stop at a comma, so the voice can start sooner
 
     def feed(self, piece: str) -> list[str]:
         self.buf += piece
         out: list[str] = []
         while True:
             m = re.search(r"[.!?।]+(\s+)|\n+", self.buf)
+            if self.first:
+                c = re.search(r"[,;:](\s+)", self.buf)
+                if c and c.start() >= 5 and (not m or c.start() < m.start()):
+                    self.first = False
+                    head = self.buf[: c.start() + 1].strip()
+                    self.buf = self.buf[c.end():]
+                    if head:
+                        out.append(head)
+                    continue
             if not m:
                 return out
+            self.first = False
             sentence = self.buf[: m.start() + len(m.group(0))].strip()
             newline = "\n" in m.group(0)
             self.buf = self.buf[m.end():]
@@ -640,7 +656,7 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                     say_part(s)
 
             kwargs = {"on_delta": on_delta} if getattr(llm, "streams", False) else {}
-            msg = await llm([{"role": "system", "content": system_prompt(conn)}] + session.messages, TOOLS, **kwargs)
+            msg = await llm([{"role": "system", "content": system_prompt(conn) + (ACKED_NOTE if session.acked else "")}] + session.messages, TOOLS, **kwargs)
             for s in sentences.flush():
                 say_part(s)
             if session.cancel:  # the user said stop / changed their mind while the model was thinking: drop this step silently

@@ -443,9 +443,11 @@
   }
 
   let curTurn = 0, curAbort = null, fillEpoch = 0, progressTimer = null;
+  let ackNext = false;
   async function send(text) {
     text = (text || "").trim();
     if (!text) return;
+    const acked = ackNext; ackNext = false;
     if (busy) { curAbort?.abort(); interrupt(); fillEpoch++; } // you cut in while it was working: the old work stops, the new request starts
     const my = ++curTurn;
     curAbort = new AbortController();
@@ -454,7 +456,7 @@
     const fills = [];
     const stale = () => my !== curTurn;
     try {
-      const r = await api("/api/agent/message", { method: "POST", body: JSON.stringify({ text }), signal: curAbort.signal });
+      const r = await api("/api/agent/message", { method: "POST", body: JSON.stringify({ text, acked }), signal: curAbort.signal });
       if (!r.ok) { const j = await r.json().catch(() => ({})); bubble("err", j.detail || "The agent could not answer."); return; }
       const reader = r.body.getReader(), dec = new TextDecoder();
       let buf = "";
@@ -497,7 +499,14 @@
 
   // ── speaking: every line is queued in order, its audio starts downloading at once; the agent can talk while it works ──
   let audio = null, audioDone = null, speakEpoch = 0, speechPending = 0, speechChain = Promise.resolve();
+  const clipCache = new Map(); // short lines (the quick "Ji sir.") are fetched once and are then instant
   function fetchClip(text) {
+    if (clipCache.has(text)) return clipCache.get(text);
+    const p = fetchClip1(text);
+    if (text.length <= 40) { clipCache.set(text, p); p.then((b) => { if (!b) clipCache.delete(text); }); }
+    return p;
+  }
+  function fetchClip1(text) {
     return (async () => {
       for (let n = 0; n < 3; n++) {
         try { const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", "X-Session": SID }, body: JSON.stringify({ text }) }); if (r.ok) return await r.blob(); } catch {}
@@ -584,7 +593,16 @@
       return handleUtterance(joined);
     }
     lastSent = { text, at: Date.now() };
+    quickAck(text);
     handleUtterance(text);
+  }
+  // the moment you finish speaking the agent says a short "Ji sir." (already prepared, so it is instant) while the real answer is being worked out
+  const ACKS = ["Ji sir.", "Haan sir.", "Achha sir.", "Theek hai sir."]; let lastAck = -1;
+  function quickAck(text) {
+    const w = words(text).join(" "), n = words(text).length;
+    if (!live || speaking || (n <= 6 && CANCEL_RE.test(w)) || (n <= 5 && STOP_RE.test(w))) return;
+    let i; do { i = Math.floor(Math.random() * ACKS.length); } while (i === lastAck);
+    lastAck = i; ackNext = true; say(ACKS[i]);
   }
   let starting = false;
   async function startLive(hello) {
@@ -614,6 +632,7 @@
       live = true; $("liveBtn").classList.add("on"); $("liveBtn").textContent = "■ Stop";
       $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";
       refreshOrb();
+      ACKS.forEach((a) => fetchClip(a)); // prepared now, so they play without any wait later
       if (hello) say(hello);
     } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
     finally { starting = false; }
