@@ -15,28 +15,33 @@ from typing import Any
 from . import config
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL,
-  department_id INTEGER NOT NULL REFERENCES departments(id), employee_code TEXT NOT NULL
+  department_id INTEGER NOT NULL REFERENCES departments(id), employee_code TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS holidays (date TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS leaves (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
-  from_date TEXT NOT NULL, to_date TEXT NOT NULL, reason TEXT
+  from_date TEXT NOT NULL, to_date TEXT NOT NULL, reason TEXT, type TEXT NOT NULL DEFAULT 'casual', deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
   assignee_id INTEGER NOT NULL REFERENCES users(id), department_id INTEGER NOT NULL REFERENCES departments(id),
   given_by_id INTEGER NOT NULL REFERENCES users(id), due_date TEXT NOT NULL, due_time TEXT NOT NULL DEFAULT '09:00',
   frequency TEXT NOT NULL DEFAULT 'one_time', status TEXT NOT NULL DEFAULT 'pending',
-  created_at TEXT NOT NULL, created_via TEXT NOT NULL DEFAULT 'manual'
+  created_at TEXT NOT NULL, created_via TEXT NOT NULL DEFAULT 'manual', priority TEXT NOT NULL DEFAULT 'normal', deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, set_id INTEGER NOT NULL, ts TEXT NOT NULL, actor TEXT NOT NULL, via TEXT NOT NULL, action TEXT NOT NULL,
+  summary TEXT NOT NULL, table_name TEXT NOT NULL, row_id TEXT NOT NULL, op TEXT NOT NULL, before TEXT, after TEXT, undone INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -119,10 +124,11 @@ def seed(conn: sqlite3.Connection, today: str | None = None) -> None:
     """Drops everything and fills the dummy data again (also used by the reset button)."""
     today = today or config.today_ist()
     conn.executescript(
-        "DROP TABLE IF EXISTS audit; DROP TABLE IF EXISTS notifications; DROP TABLE IF EXISTS tasks; "
+        "DROP TABLE IF EXISTS changes; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS audit; DROP TABLE IF EXISTS notifications; DROP TABLE IF EXISTS tasks; "
         "DROP TABLE IF EXISTS leaves; DROP TABLE IF EXISTS holidays; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS departments;"
     )
     conn.executescript(SCHEMA)
+    conn.execute("INSERT INTO settings(key, value) VALUES ('weekly_off', '6')")  # Sunday
     dept_id = {}
     for i, name in enumerate(DEPARTMENTS, start=1):
         conn.execute("INSERT INTO departments(id, name) VALUES (?, ?)", (i, name))
@@ -175,6 +181,13 @@ def seed(conn: sqlite3.Connection, today: str | None = None) -> None:
 
 def init(conn: sqlite3.Connection) -> None:
     """Creates and fills the database when it is empty (first start / a fresh Render disk)."""
+    try:
+        stale = "active" not in [r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()]  # a database from an older version of the demo
+    except sqlite3.Error:
+        stale = True
+    if stale:
+        seed(conn)
+        return
     conn.executescript(SCHEMA)
     has = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if not has:
@@ -189,20 +202,20 @@ def people(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return rows(
         conn,
         "SELECT u.id, u.name, u.role, u.employee_code AS code, u.department_id, d.name AS department "
-        "FROM users u JOIN departments d ON d.id = u.department_id ORDER BY u.name",
+        "FROM users u JOIN departments d ON d.id = u.department_id WHERE u.active = 1 ORDER BY u.name",
     )
 
 
 def departments(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return rows(conn, "SELECT id, name FROM departments ORDER BY name")
+    return rows(conn, "SELECT id, name FROM departments WHERE active = 1 ORDER BY name")
 
 
 def tasks(conn: sqlite3.Connection, assignee_id: int | None = None, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
     sql = (
         "SELECT t.id, t.code, t.title, t.description, t.due_date, t.due_time, t.frequency, t.status, t.created_via, t.created_at, "
-        "t.assignee_id, u.name AS assignee, d.name AS department, g.name AS given_by "
+        "t.priority, t.assignee_id, u.name AS assignee, d.name AS department, g.name AS given_by "
         "FROM tasks t JOIN users u ON u.id = t.assignee_id JOIN departments d ON d.id = t.department_id "
-        "JOIN users g ON g.id = t.given_by_id WHERE 1=1"
+        "JOIN users g ON g.id = t.given_by_id WHERE t.deleted = 0"
     )
     args: list[Any] = []
     if assignee_id:

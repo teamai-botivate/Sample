@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import agent, config, db, tools, voice
+from . import agent, config, db, ops, tools, voice
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
@@ -181,12 +181,19 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
 async def agent_confirm(session: agent.Session = Depends(session_for)) -> dict[str, Any]:
     async with session.lock:
         events: list[dict[str, Any]] = []
+        if session.change:
+            res = agent.apply_change_now(_conn, session, "agent-click", events.append)
+            if not res["ok"]:
+                raise HTTPException(422, res["error"])
+            session.messages.append({"role": "user", "content": "[The user pressed Confirm. The change was saved.]"})
+            session.messages.append({"role": "assistant", "content": "Done, the change is saved."})
+            return {**res, "kind": "change"}
         res = agent.create_now(_conn, session, "agent-click", events.append)
         if not res["ok"]:
             raise HTTPException(422, res["error"])
         session.messages.append({"role": "user", "content": "[The user pressed Confirm. The task was created.]"})
         session.messages.append({"role": "assistant", "content": "Done, the task is created."})
-        return res
+        return {**res, "kind": "task"}
 
 
 @app.post("/api/agent/stop")
@@ -200,6 +207,8 @@ async def agent_stop(request: Request, session: agent.Session = Depends(session_
     if body.get("cancel_draft"):
         session.draft = None
         session.presented_turn = None
+        session.change = None
+        session.change_turn = None
     return {"ok": True}
 
 
@@ -208,6 +217,8 @@ async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[st
     async with session.lock:
         session.draft = None
         session.presented_turn = None
+        session.change = None
+        session.change_turn = None
     return {"ok": True}
 
 
@@ -217,8 +228,51 @@ async def agent_reset(session: agent.Session = Depends(session_for)) -> dict[str
         session.messages.clear()
         session.draft = None
         session.presented_turn = None
+        session.change = None
+        session.change_turn = None
         session.turn = 0
     return {"ok": True}
+
+
+@app.get("/api/departments")
+def get_departments() -> dict[str, Any]:
+    rows = db.rows(_conn, "SELECT d.id, d.name, (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.active = 1) AS people, "
+                          "(SELECT COUNT(*) FROM tasks t WHERE t.department_id = d.id AND t.deleted = 0 AND t.status != 'done') AS open_tasks FROM departments d WHERE d.active = 1 ORDER BY d.name")
+    return {"departments": rows}
+
+
+@app.get("/api/leaves")
+def get_leaves(employee_id: int | None = None, date: str | None = None, all: bool = False) -> dict[str, Any]:
+    return tools.list_leaves(_conn, employee_id, date, upcoming=not all)
+
+
+@app.get("/api/calendar")
+def get_calendar() -> dict[str, Any]:
+    return tools.list_holidays(_conn)
+
+
+@app.get("/api/changes")
+def get_changes() -> dict[str, Any]:
+    return {"changes": ops.history(_conn, 15)}
+
+
+@app.post("/api/ops/preview")
+async def ops_preview(request: Request) -> dict[str, Any]:
+    """What a change would do (the screen shows it in a confirm box). Nothing is written."""
+    body = await request.json()
+    plan = ops.propose(_conn, str(body.get("action") or ""), body.get("params") if isinstance(body.get("params"), dict) else {})
+    return {"ok": plan.ok, "title": plan["title"], "rows": plan["rows"], "warnings": plan["warnings"], "conflicts": plan["conflicts"], "missing": plan["missing"], "danger": plan["danger"]}
+
+
+@app.post("/api/ops")
+async def ops_apply(request: Request) -> dict[str, Any]:
+    """The same changes the agent can make, for the buttons on the screen (the person pressing the button is the approval)."""
+    limit(request, "ops", 400)
+    body = await request.json()
+    res = ops.apply(_conn, str(body.get("action") or ""), body.get("params") if isinstance(body.get("params"), dict) else {}, via="manual")
+    if not res["ok"]:
+        raise HTTPException(422, res["error"])
+    return res
 
 
 @app.post("/api/tts")

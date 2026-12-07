@@ -1,0 +1,230 @@
+import asyncio, json, os, sys, tempfile, unittest
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "o.db")
+os.environ["OPENAI_API_KEY"] = ""
+os.environ["ASSEMBLYAI_API_KEY"] = ""
+from datetime import datetime, timedelta
+from app import agent, config, db, ops, tools
+
+
+def plus(n):
+    return (datetime.strptime(config.today_ist(), "%Y-%m-%d") + timedelta(days=n)).strftime("%Y-%m-%d")
+
+
+def script(steps):
+    it = iter(steps)
+
+    async def llm(messages, tool_defs):
+        s = next(it)
+        if isinstance(s, str):
+            return {"role": "assistant", "content": s}
+        return {"role": "assistant", "content": None, "tool_calls": [
+            {"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(s)]}
+    return llm
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.c = db.connect(":memory:")
+        db.seed(self.c)
+
+    def ok(self, action, params):
+        r = ops.apply(self.c, action, params)
+        self.assertTrue(r["ok"], r)
+        return r
+
+
+class Employees(Base):
+    def test_create_update_move_delete_undo(self):
+        before = len(db.people(self.c))
+        self.ok("employee.create", {"name": "asha  verma", "department": "Accounts", "role": "manager"})
+        new = [p for p in db.people(self.c) if p["name"] == "Asha Verma"][0]
+        self.assertEqual((new["department"], new["role"]), ("Accounts", "MANAGER"))
+        self.ok("employee.update", {"employee_id": new["id"], "email": "asha@x.com"})
+        self.ok("employee.move", {"employee_id": new["id"], "department": "Store"})
+        self.assertEqual(tools.employee_details(self.c, new["id"])["department"], "Store")
+        self.ok("employee.delete", {"employee_id": new["id"]})  # no open tasks: allowed at once
+        self.assertEqual(len(db.people(self.c)), before)
+        self.ok("undo", {})  # brings the employee back
+        self.assertEqual(len(db.people(self.c)), before + 1)
+
+    def test_delete_needs_a_decision_for_open_tasks(self):
+        self.assertFalse(ops.propose(self.c, "employee.delete", {"employee_id": 2}).ok)
+        self.assertFalse(ops.propose(self.c, "employee.delete", {"employee_id": 1}).ok)  # not yourself
+        open_before = len(ops._open_tasks_of(self.c, 6))
+        mine = len(ops._open_tasks_of(self.c, 2))
+        self.ok("employee.delete", {"employee_id": 2, "reassign_to": 6})
+        self.assertEqual(len(ops._open_tasks_of(self.c, 6)), open_before + mine)
+        self.assertNotIn(2, [p["id"] for p in db.people(self.c)])
+        self.assertNotEqual(tools.find_employee(self.c, "Roshan Kumar")["matches"][:1] and tools.find_employee(self.c, "Roshan Kumar")["matches"][0]["id"], 2)  # a removed person is not found any more
+        self.ok("undo", {})
+        self.assertEqual(len(ops._open_tasks_of(self.c, 6)), open_before)
+        self.assertIn(2, [p["id"] for p in db.people(self.c)])
+
+    def test_delete_with_open_tasks_deleted(self):
+        n = len(db.tasks(self.c, limit=999))
+        mine = len(ops._open_tasks_of(self.c, 2))
+        self.ok("employee.delete", {"employee_id": 2, "delete_open_tasks": True})
+        self.assertEqual(len(db.tasks(self.c, limit=999)), n - mine)
+
+    def test_removed_people_cannot_get_work(self):
+        self.ok("employee.delete", {"employee_id": 2, "delete_open_tasks": True})
+        self.assertFalse(tools.validate_task(self.c, {"title": "x", "employee_id": 2, "due_date": plus(5)})["ok"])
+
+
+class Departments(Base):
+    def test_crud(self):
+        self.ok("department.create", {"name": "legal"})
+        self.assertIn("Legal", [d["name"] for d in db.departments(self.c)])
+        self.assertFalse(ops.propose(self.c, "department.create", {"name": "LEGAL"}).ok)
+        did = [d["id"] for d in db.departments(self.c) if d["name"] == "Legal"][0]
+        self.ok("department.rename", {"department": did, "name": "Legal Affairs"})
+        self.assertEqual(tools.match_department(self.c, "legal affairs")["id"], did)
+        self.ok("employee.move", {"employee_id": 3, "department": did})
+        self.assertFalse(ops.propose(self.c, "department.delete", {"department": did}).ok)  # has people
+        self.ok("department.delete", {"department": did, "move_to": "Store"})
+        self.assertEqual(tools.employee_details(self.c, 3)["department"], "Store")
+        self.assertNotIn(did, [d["id"] for d in db.departments(self.c)])
+        self.ok("undo", {})
+        self.assertIn(did, [d["id"] for d in db.departments(self.c)])
+
+
+class Leaves(Base):
+    def test_leave_blocks_assignment_and_can_reassign(self):
+        d = plus(6)
+        while datetime.strptime(d, "%Y-%m-%d").weekday() == 6:
+            d = plus(7)
+        self.assertTrue(tools.validate_task(self.c, {"title": "x", "employee_id": 12, "due_date": d})["ok"])
+        self.ok("leave.create", {"employee_id": 12, "from_date": d, "type": "medical"})
+        self.assertFalse(tools.validate_task(self.c, {"title": "x", "employee_id": 12, "due_date": d})["ok"])
+        lid = tools.list_leaves(self.c, 12)["leaves"][0]["id"]
+        self.ok("leave.update", {"leave_id": lid, "to_date": plus(8)})
+        self.ok("leave.delete", {"leave_id": lid})
+        self.assertTrue(tools.validate_task(self.c, {"title": "x", "employee_id": 12, "due_date": d})["ok"])
+
+    def test_leave_warns_about_tasks_and_moves_them(self):
+        t = ops._open_tasks_of(self.c, 12)[0]
+        p = ops.propose(self.c, "leave.create", {"employee_id": 12, "from_date": t["due_date"], "to_date": t["due_date"]})
+        self.assertTrue(any("open task" in w for w in p["warnings"]))
+        self.ok("leave.create", {"employee_id": 12, "from_date": t["due_date"], "reassign_to": 6})
+        row = db.rows(self.c, "SELECT assignee_id FROM tasks WHERE id = ?", (t["id"],))[0]
+        self.assertEqual(row["assignee_id"], 6)
+        self.assertFalse(ops.propose(self.c, "leave.create", {"employee_id": 12, "from_date": plus(3), "to_date": plus(1)}).ok)
+
+
+class Calendar(Base):
+    def test_holiday_crud_and_weekly_off(self):
+        d = plus(20)
+        while datetime.strptime(d, "%Y-%m-%d").weekday() == 6:  # a Sunday would be reported as the weekly off
+            d = (datetime.strptime(d, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        self.ok("holiday.create", {"date": d, "name": "Diwali"})
+        self.assertFalse(ops.propose(self.c, "holiday.create", {"date": d, "name": "Again"}).ok)
+        self.assertIn("Diwali", tools.blocking_reason(self.c, 2, d) or "")
+        moved = (datetime.strptime(d, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        self.ok("holiday.update", {"date": d, "new_date": moved, "name": "Diwali Day 1"})
+        self.ok("holiday.delete", {"date": moved})
+        self.assertNotIn(moved, [h["date"] for h in tools.list_holidays(self.c)["holidays"]])
+        self.ok("undo", {})
+        self.assertIn(moved, [h["date"] for h in tools.list_holidays(self.c)["holidays"]])
+
+    def test_weekly_off_changes_what_is_blocked(self):
+        sat = plus(1)
+        while datetime.strptime(sat, "%Y-%m-%d").weekday() != 5:
+            sat = (datetime.strptime(sat, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        if self.c.execute("SELECT 1 FROM holidays WHERE date = ?", (sat,)).fetchone():
+            self.c.execute("DELETE FROM holidays WHERE date = ?", (sat,))
+        self.assertIsNone(tools.blocking_reason(self.c, 12, sat))
+        self.ok("settings.weekly_off", {"days": ["Saturday", "Sunday"]})
+        self.assertIn("weekly off", tools.blocking_reason(self.c, 12, sat))
+        self.assertEqual(tools.list_holidays(self.c)["weekly_off"], ["Saturday", "Sunday"])
+        self.assertFalse(ops.propose(self.c, "settings.weekly_off", {"days": ["Funday"]}).ok)
+        self.ok("undo", {})
+        self.assertIsNone(tools.blocking_reason(self.c, 12, sat))
+
+
+class Tasks(Base):
+    def test_update_status_reassign_delete_and_bulk(self):
+        t = db.tasks(self.c, limit=999)[0]
+        self.ok("task.update", {"task_code": t["code"], "title": "Renamed", "priority": "high"})
+        self.assertEqual([x for x in db.tasks(self.c, limit=999) if x["code"] == t["code"]][0]["title"], "Renamed")
+        self.assertFalse(ops.propose(self.c, "task.update", {"task_code": t["code"], "priority": "urgent"}).ok)
+        self.ok("task.status", {"task_codes": [t["code"]], "status": "done"})
+        mine = ops.pick_tasks(self.c, {"employee_id": 2, "status": "open"})
+        r = self.ok("task.reassign", {"employee_id": 2, "status": "open", "to_employee_id": 6})
+        self.assertEqual(len(ops._open_tasks_of(self.c, 2)), 0)
+        self.assertGreaterEqual(len(mine), 1)
+        n = len(db.tasks(self.c, limit=999))
+        self.ok("task.delete", {"task_codes": [x["code"] for x in mine[:1]]})
+        self.assertEqual(len(db.tasks(self.c, limit=999)), n - 1)
+        self.ok("undo", {})
+        self.assertEqual(len(db.tasks(self.c, limit=999)), n)
+
+    def test_undo_twice_walks_back_and_nothing_to_undo(self):
+        self.ok("department.create", {"name": "A1"})
+        self.ok("department.create", {"name": "B1"})
+        self.ok("undo", {}); self.ok("undo", {})
+        self.assertNotIn("A1", [d["name"] for d in db.departments(self.c)])
+        self.assertFalse(ops.propose(self.c, "undo", {}).ok)
+
+    def test_unknown_action(self):
+        self.assertFalse(ops.apply(self.c, "database.drop", {})["ok"])
+
+
+class AgentGate(Base):
+    def test_change_needs_a_later_turn_and_is_saved_after_yes(self):
+        s = agent.Session("g"); ev = []
+        steps = [[("propose_change", {"action": "employee.move", "params": {"employee_id": 3, "department": "Sales"}}), ("confirm_change", {})], "Sir, Roshan Jain ko Sales me bhej du?"]
+        asyncio.run(agent.run_turn(self.c, s, "Roshan Jain ko Sales me bhejo", ev.append, script(steps)))
+        self.assertIn("approval", [e["type"] for e in ev])
+        self.assertNotIn("changed", [e["type"] for e in ev])  # confirm in the same turn is refused
+        self.assertEqual(tools.employee_details(self.c, 3)["department"], "Store")
+        ev.clear()
+        asyncio.run(agent.run_turn(self.c, s, "haan", ev.append, script([[("confirm_change", {})], "Ho gaya sir."])))
+        self.assertIn("changed", [e["type"] for e in ev])
+        self.assertEqual(tools.employee_details(self.c, 3)["department"], "Sales")
+
+    def test_blocked_change_cannot_be_confirmed(self):
+        s = agent.Session("b"); ev = []
+        asyncio.run(agent.run_turn(self.c, s, "x", ev.append, script([[("propose_change", {"action": "employee.delete", "params": {"employee_id": 2}})], "Uske 3 task hain, kisko doon?"])))
+        asyncio.run(agent.run_turn(self.c, s, "haan", ev.append, script([[("confirm_change", {})], "x"])))
+        self.assertIn(2, [p["id"] for p in db.people(self.c)])
+
+    def test_read_tools_and_pages(self):
+        s = agent.Session("r"); ev = []
+        steps = [[("list_leaves", {}), ("list_holidays", {}), ("task_summary", {}), ("change_history", {})], "ok"]
+        asyncio.run(agent.run_turn(self.c, s, "x", ev.append, script(steps)))
+        pages = [e["page"] for e in ev if e["type"] == "page"]
+        self.assertEqual(pages, ["leaves", "calendar"])
+        tool_out = [m for m in s.messages if m["role"] == "tool"]
+        self.assertEqual(len(tool_out), 4)
+        summary = json.loads(tool_out[2]["content"])
+        self.assertTrue(summary["ok"] and summary["total"] > 50 and summary["busiest"])
+
+
+class Http(unittest.TestCase):
+    def test_endpoints(self):
+        from fastapi.testclient import TestClient
+        from app import main
+        cl = TestClient(main.app)
+        d = cl.get("/api/departments").json()["departments"]
+        self.assertGreaterEqual(len(d), 9)
+        r = cl.post("/api/ops/preview", json={"action": "department.create", "params": {"name": "Legal"}}).json()
+        self.assertTrue(r["ok"]); self.assertEqual(r["rows"][0]["value"], "Legal")
+        self.assertEqual(len(cl.get("/api/departments").json()["departments"]), len(d))  # preview writes nothing
+        self.assertEqual(cl.post("/api/ops", json={"action": "department.create", "params": {"name": "Legal"}}).status_code, 200)
+        self.assertEqual(cl.post("/api/ops", json={"action": "department.create", "params": {"name": "Legal"}}).status_code, 422)
+        self.assertEqual(len(cl.get("/api/departments").json()["departments"]), len(d) + 1)
+        self.assertTrue(cl.get("/api/calendar").json()["weekly_off"])
+        self.assertTrue(cl.get("/api/leaves").json()["ok"])
+        self.assertTrue(cl.get("/api/changes").json()["changes"])
+        self.assertEqual(cl.post("/api/ops", json={"action": "undo", "params": {}}).status_code, 200)
+        self.assertEqual(len(cl.get("/api/departments").json()["departments"]), len(d))
+        # the agent's pending change is confirmed by the Confirm button
+        s = main.agent.Session("web"); main._sessions["web"] = s
+        s.change = {"action": "department.create", "params": {"name": "Ops2"}}
+        res = cl.post("/api/agent/confirm", headers={"X-Session": "web"})
+        self.assertEqual(res.status_code, 200); self.assertEqual(res.json()["kind"], "change")
+
+
+if __name__ == "__main__":
+    unittest.main()

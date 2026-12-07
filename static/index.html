@@ -13,9 +13,13 @@
     <a href="#" data-page="assign" class="active">Assign Task</a>
     <a href="#" data-page="tasks">All Tasks</a>
     <a href="#" data-page="employees">Employees</a>
+    <a href="#" data-page="departments">Departments</a>
+    <a href="#" data-page="leaves">Leaves</a>
+    <a href="#" data-page="calendar">Calendar</a>
   </nav>
   <div class="side-foot">
     <span class="tag">Sample · dummy data</span>
+    <button id="undoBtn" class="link" title="See the last change and undo it">Undo last change</button>
     <button id="resetBtn" class="link">Reset demo data</button>
   </div>
 </aside>
@@ -51,19 +55,53 @@
   </section>
 
   <section id="page-tasks" class="page hidden">
-    <div class="card"><table class="tbl"><thead><tr><th>ID</th><th>Task</th><th>Assigned to</th><th>Department</th><th>Due</th><th>Repeats</th><th>Status</th><th>By</th></tr></thead><tbody id="taskRows"></tbody></table></div>
+    <div class="card"><div class="toolbar"><label>Status<select id="taskStatus"><option value="">All</option><option value="pending">Pending</option><option value="overdue">Overdue</option><option value="done">Done</option></select></label></div>
+    <div class="scroll"><table class="tbl"><thead><tr><th>ID</th><th>Task</th><th>Assigned to</th><th>Department</th><th>Due</th><th>Repeats</th><th>Priority</th><th>Status</th><th>By</th><th></th></tr></thead><tbody id="taskRows"></tbody></table></div></div>
   </section>
   <section id="page-employees" class="page hidden">
     <div class="grid emp-grid">
       <div class="card">
-        <label>Department<select id="empDept"></select></label>
+        <div class="toolbar"><label>Department<select id="empDept"></select></label><button type="button" class="btn primary" id="empAdd">Add employee</button></div>
         <div id="empCount" class="hint"></div>
         <table class="tbl"><thead><tr><th>Name</th><th>Department</th><th>Role</th><th>Open</th><th>Today</th></tr></thead><tbody id="empRows"></tbody></table>
       </div>
       <div class="card" id="empDetail"><div class="hint">Pick an employee to see the details.</div></div>
     </div>
   </section>
+  <section id="page-departments" class="page hidden">
+    <div class="card">
+      <div class="toolbar"><div class="hint">Departments, how many people and open tasks.</div><button type="button" class="btn primary" id="depAdd">Add department</button></div>
+      <div class="scroll"><table class="tbl"><thead><tr><th>Department</th><th>People</th><th>Open tasks</th><th></th></tr></thead><tbody id="depRows"></tbody></table></div>
+    </div>
+  </section>
+  <section id="page-leaves" class="page hidden">
+    <div class="card">
+      <div class="toolbar">
+        <label>Employee<select id="leaveEmp"></select></label>
+        <label class="check"><input type="checkbox" id="leavePast"> Include past</label>
+        <button type="button" class="btn primary" id="leaveAdd">Add leave</button>
+      </div>
+      <div id="leaveNote" class="hint"></div>
+      <div class="scroll"><table class="tbl"><thead><tr><th>Employee</th><th>Department</th><th>From</th><th>To</th><th>Type</th><th>Reason</th><th></th></tr></thead><tbody id="leaveRows"></tbody></table></div>
+    </div>
+  </section>
+  <section id="page-calendar" class="page hidden">
+    <div class="grid cal-grid">
+      <div class="card">
+        <div class="toolbar"><h3>Holidays</h3><button type="button" class="btn primary" id="holAdd">Add holiday</button></div>
+        <div class="scroll"><table class="tbl"><thead><tr><th>Date</th><th>Name</th><th></th></tr></thead><tbody id="holRows"></tbody></table></div>
+      </div>
+      <div class="card">
+        <h3>Weekly off</h3>
+        <div id="weekOff" class="days"></div>
+        <div class="hint">Pick up to 3 days.</div>
+        <div id="weekMsg" class="msg"></div>
+        <button type="button" class="btn primary" id="weekSave">Save weekly off</button>
+      </div>
+    </div>
+  </section>
 </main>
+<div id="toast" class="toast hidden" role="status"></div>
 
 <button id="agentBtn" class="agent-launch" title="AI Agent"><span class="orb mini"></span><span>AI Agent</span></button>
 

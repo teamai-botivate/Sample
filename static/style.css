@@ -225,3 +225,43 @@ html,body{max-width:100%;overflow-x:hidden}
 .bubble.ai ol,.bubble.ai ul{margin:4px 0;padding-left:20px}.bubble.ai li{margin:2px 0}
 .bubble.ai strong{font-weight:650}.bubble.ai code{background:#e8e9f5;border-radius:4px;padding:0 4px}
 .bubble.user,.bubble.err{white-space:pre-wrap}.bubble.ai{white-space:normal;overflow-wrap:anywhere}
+
+/* ── CRUD pages: toolbars, row buttons, dialog, toast ── */
+.toolbar{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.toolbar label{margin:0;min-width:180px;flex:1 1 180px;max-width:320px}.toolbar h3{margin:0}
+.toolbar .btn{white-space:nowrap}
+.scroll{overflow-x:auto;max-width:100%}
+.tbl .acts{white-space:nowrap;text-align:right}
+.btn.sm{padding:5px 10px;font-size:12.5px;margin-left:4px}
+.btn.danger{background:var(--bad);color:#fff;border:0;font-weight:600}
+.btn.danger-o{color:var(--bad);border-color:#fecaca}
+.actions{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}.actions .btn.sm{margin:0}
+.check{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink);margin:0;min-width:0;flex:none}
+.check input{width:auto;margin:0}
+.days{display:flex;flex-wrap:wrap;gap:8px 14px;margin:8px 0}
+.cal-grid{grid-template-columns:minmax(300px,1.3fr) minmax(260px,1fr)}
+.modal{position:fixed;inset:0;background:rgba(20,22,40,.5);display:grid;place-items:center;z-index:120;padding:12px}
+.modal-card{background:#fff;border-radius:14px;padding:18px;width:min(440px,100%);max-height:92dvh;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.modal-card h3{margin:0 0 6px}
+.modal-card .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
+.modal-err{min-height:0;margin:0}
+.plan{display:grid;grid-template-columns:110px 1fr;gap:4px 10px;font-size:13px;margin:0 0 6px}.plan dt{color:var(--mute)}.plan dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.modal .warn{color:var(--warn);font-size:12.5px;margin:3px 0}.bad-line{color:var(--bad);font-size:12.5px;margin:3px 0}
+.hist{padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}.hist small{display:block;color:var(--mute)}.hist.undone{opacity:.5;text-decoration:line-through}
+.hist-head{font-size:12px;color:var(--mute);margin-bottom:4px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1c2033;color:#fff;border-radius:10px;padding:10px 16px;font-size:13px;z-index:130;max-width:min(520px,92vw);box-shadow:0 8px 28px rgba(0,0,0,.25)}
+.toast.bad{background:var(--bad)}
+.side-foot .link{white-space:nowrap}
+#taskRows td,#leaveRows td,#holRows td,#depRows td{vertical-align:middle}
+@media(min-width:901px) and (max-width:1200px){.cal-grid{grid-template-columns:1fr}}
+@media(max-width:900px){
+  .cal-grid{grid-template-columns:1fr}
+  .btn.sm{padding:7px 9px;min-height:36px;font-size:12.5px}
+  #depRows td,#holRows td,#leaveRows td{padding-left:6px;padding-right:6px}
+  #depRows td:last-child,#holRows td:last-child,#leaveRows td:last-child{white-space:normal}
+  #depRows .actions,#holRows .actions,#leaveRows .actions{margin:0;flex-wrap:nowrap}
+  .toolbar label{max-width:none}.toolbar .btn{min-height:42px}
+  .modal{place-items:end center;padding:0}.modal-card{border-radius:16px 16px 0 0;width:100%;max-height:88dvh}
+  .toast{bottom:calc(64dvh + 16px)}
+  #page-tasks .card,#page-leaves .card,#page-departments .card,#page-calendar .card{overflow-x:auto}
+}

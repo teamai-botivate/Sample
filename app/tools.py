@@ -14,9 +14,8 @@ from typing import Any
 
 from . import config, db
 
-WEEKLY_OFF = 6  # Sunday (Monday = 0)
 FREQUENCIES = ("one_time", "daily", "weekly", "monthly")
-PAGES = ("assign", "tasks", "employees")
+PAGES = ("assign", "tasks", "employees", "departments", "leaves", "calendar")
 
 _STOP = {
     "ko", "ka", "ki", "ke", "to", "the", "for", "assign", "task", "give", "do", "se", "wala", "wale", "wali", "ji", "sir", "madam",
@@ -156,17 +155,24 @@ def day_label(date: str) -> str:
     return d.strftime("%a, %d %b")
 
 
+def weekly_off(conn: sqlite3.Connection) -> list[int]:
+    """The weekly off days (Monday = 0), a setting that can be changed (default Sunday)."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'weekly_off'").fetchone()
+    days = [int(x) for x in (row["value"] if row else "6").split(",") if x.strip().isdigit()]
+    return days or [6]
+
+
 def blocking_reason(conn: sqlite3.Connection, user_id: int, date: str) -> str | None:
     today = config.today_ist()
     if date < today:
         return "That date is in the past."
     d = datetime.strptime(date, "%Y-%m-%d")
-    if d.weekday() == WEEKLY_OFF:
-        return f"{day_label(date)} is the weekly off (Sunday)."
+    if d.weekday() in weekly_off(conn):
+        return f"{day_label(date)} is the weekly off ({d.strftime('%A')})."
     h = conn.execute("SELECT name FROM holidays WHERE date = ?", (date,)).fetchone()
     if h:
         return f"{day_label(date)} is a company holiday ({h['name']})."
-    leave = conn.execute("SELECT reason FROM leaves WHERE user_id = ? AND ? BETWEEN from_date AND to_date", (user_id, date)).fetchone()
+    leave = conn.execute("SELECT reason FROM leaves WHERE user_id = ? AND deleted = 0 AND ? BETWEEN from_date AND to_date", (user_id, date)).fetchone()
     if leave:
         who = conn.execute("SELECT name FROM users WHERE id = ?", (user_id,)).fetchone()
         return f"{who['name'] if who else 'The employee'} is on leave on {day_label(date)}."
@@ -185,12 +191,12 @@ def next_free_date(conn: sqlite3.Connection, user_id: int, start: str) -> str | 
 def check_availability(conn: sqlite3.Connection, employee_id: int, date: str) -> dict[str, Any]:
     if not _is_date(date):
         return {"ok": False, "error": "date must look like 2026-12-14"}
-    user = conn.execute("SELECT id, name FROM users WHERE id = ?", (employee_id,)).fetchone()
+    user = conn.execute("SELECT id, name FROM users WHERE id = ? AND active = 1", (employee_id,)).fetchone()
     if not user:
         return {"ok": False, "error": "unknown employee_id"}
     reason = blocking_reason(conn, employee_id, date)
     load = conn.execute(
-        "SELECT COUNT(*) AS n FROM tasks WHERE assignee_id = ? AND due_date = ? AND status != 'done'", (employee_id, date)
+        "SELECT COUNT(*) AS n FROM tasks WHERE assignee_id = ? AND due_date = ? AND deleted = 0 AND status != 'done'", (employee_id, date)
     ).fetchone()["n"]
     out: dict[str, Any] = {"ok": True, "employee": user["name"], "date": date, "available": reason is None, "tasks_that_day": load}
     if reason:
@@ -227,7 +233,7 @@ def validate_task(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, A
     user = None
     try:
         user = conn.execute(
-            "SELECT u.id, u.name, u.department_id, d.name AS department FROM users u JOIN departments d ON d.id = u.department_id WHERE u.id = ?",
+            "SELECT u.id, u.name, u.department_id, d.name AS department FROM users u JOIN departments d ON d.id = u.department_id WHERE u.id = ? AND u.active = 1",
             (int(args.get("employee_id")),),
         ).fetchone()
     except (TypeError, ValueError):
@@ -251,7 +257,7 @@ def validate_task(conn: sqlite3.Connection, args: dict[str, Any]) -> dict[str, A
         if reason:
             conflicts.append(reason)
         dup = conn.execute(
-            "SELECT code FROM tasks WHERE assignee_id = ? AND lower(title) = lower(?) AND status != 'done'", (user["id"], title)
+            "SELECT code FROM tasks WHERE assignee_id = ? AND lower(title) = lower(?) AND deleted = 0 AND status != 'done'", (user["id"], title)
         ).fetchone()
         if dup:
             warnings.append(f"{user['name']} already has an open task with the same title ({dup['code']}).")
@@ -316,8 +322,8 @@ def _employee_rows(conn: sqlite3.Connection, department_id: int | None = None) -
     for p in db.people(conn):
         if department_id and p["department_id"] != department_id:
             continue
-        leave = conn.execute("SELECT reason, to_date FROM leaves WHERE user_id = ? AND ? BETWEEN from_date AND to_date", (p["id"], today)).fetchone()
-        open_n = conn.execute("SELECT COUNT(*) AS n FROM tasks WHERE assignee_id = ? AND status != 'done'", (p["id"],)).fetchone()["n"]
+        leave = conn.execute("SELECT reason, to_date FROM leaves WHERE user_id = ? AND deleted = 0 AND ? BETWEEN from_date AND to_date", (p["id"], today)).fetchone()
+        open_n = conn.execute("SELECT COUNT(*) AS n FROM tasks WHERE assignee_id = ? AND deleted = 0 AND status != 'done'", (p["id"],)).fetchone()["n"]
         out.append({"id": p["id"], "name": p["name"], "department": p["department"], "department_id": p["department_id"], "role": p["role"],
                     "code": p["code"], "open_tasks": open_n, "on_leave_today": bool(leave)})
     return out
@@ -341,9 +347,44 @@ def employee_details(conn: sqlite3.Connection, employee_id: int) -> dict[str, An
     if not rows:
         return {"ok": False, "error": "unknown employee_id"}
     u = conn.execute("SELECT email FROM users WHERE id = ?", (employee_id,)).fetchone()
-    leaves = db.rows(conn, "SELECT from_date, to_date, reason FROM leaves WHERE user_id = ? AND to_date >= ? ORDER BY from_date", (employee_id, config.today_ist()))
+    leaves = db.rows(conn, "SELECT id, from_date, to_date, type, reason FROM leaves WHERE user_id = ? AND deleted = 0 AND to_date >= ? ORDER BY from_date", (employee_id, config.today_ist()))
     open_tasks = db.tasks(conn, assignee_id=employee_id, limit=200)
     mine = [x for x in open_tasks if x["status"] != "done"]
     return {"ok": True, **rows[0], "email": u["email"] if u else "", "upcoming_leaves": leaves,
             "tasks_total": len(open_tasks), "tasks_open": len(mine), "tasks_overdue": len([x for x in mine if x["status"] == "overdue"]),
             "open_tasks": [{"code": x["code"], "title": x["title"], "due": x["due_date"], "status": x["status"]} for x in mine[:8]]}
+
+
+def list_leaves(conn: sqlite3.Connection, employee_id: int | None = None, date: str | None = None, upcoming: bool = True) -> dict[str, Any]:
+    """Leaves, newest first. date = who is on leave on that day. upcoming = only leaves that have not ended."""
+    sql = "SELECT l.id, l.user_id AS employee_id, u.name AS employee, d.name AS department, l.from_date, l.to_date, l.type, l.reason FROM leaves l JOIN users u ON u.id = l.user_id JOIN departments d ON d.id = u.department_id WHERE l.deleted = 0 AND u.active = 1"
+    args: list[Any] = []
+    if employee_id:
+        sql += " AND l.user_id = ?"; args.append(employee_id)
+    if date and _is_date(date):
+        sql += " AND ? BETWEEN l.from_date AND l.to_date"; args.append(date)
+    elif upcoming:
+        sql += " AND l.to_date >= ?"; args.append(config.today_ist())
+    sql += " ORDER BY l.from_date LIMIT 60"
+    items = db.rows(conn, sql, tuple(args))
+    return {"ok": True, "count": len(items), "leaves": items}
+
+
+def list_holidays(conn: sqlite3.Connection) -> dict[str, Any]:
+    items = db.rows(conn, "SELECT date, name FROM holidays ORDER BY date")
+    return {"ok": True, "count": len(items), "holidays": items, "weekly_off": [d.title() for d in (["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"][i] for i in weekly_off(conn))]}
+
+
+def task_summary(conn: sqlite3.Connection, department: str | None = None) -> dict[str, Any]:
+    """Counts of tasks by status (and by department when no department is given)."""
+    dept = match_department(conn, department) if department else None
+    if department and not dept:
+        return {"ok": False, "error": f"No department like '{department}'."}
+    where, args = ("AND t.department_id = ?", (dept["id"],)) if dept else ("", ())
+    by_status = db.rows(conn, f"SELECT t.status, COUNT(*) AS n FROM tasks t WHERE t.deleted = 0 {where} GROUP BY t.status", args)
+    out: dict[str, Any] = {"ok": True, "department": dept["name"] if dept else "All", "by_status": {r["status"]: r["n"] for r in by_status}, "total": sum(r["n"] for r in by_status)}
+    if not dept:
+        out["by_department"] = db.rows(conn, "SELECT d.name AS department, COUNT(*) AS tasks, SUM(CASE WHEN t.status != 'done' THEN 1 ELSE 0 END) AS open FROM tasks t JOIN departments d ON d.id = t.department_id WHERE t.deleted = 0 GROUP BY d.name ORDER BY open DESC")
+    busiest = db.rows(conn, f"SELECT u.name, COUNT(*) AS open FROM tasks t JOIN users u ON u.id = t.assignee_id WHERE t.deleted = 0 AND t.status != 'done' {where} GROUP BY u.id ORDER BY open DESC LIMIT 3", args)
+    out["busiest"] = busiest
+    return out

@@ -11,36 +11,174 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ── pages ──
-  const TITLES = { assign: "Assign Task", tasks: "All Tasks", employees: "Employees" };
+  const TITLES = { assign: "Assign Task", tasks: "All Tasks", employees: "Employees", departments: "Departments", leaves: "Leaves", calendar: "Calendar" };
+  let curPage = "assign", curOpts = {};
   function openPage(p, opts = {}) {
+    if (!TITLES[p]) p = "assign";
+    curPage = p; curOpts = opts || {};
     document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === p));
-    ["assign", "tasks", "employees"].forEach((n) => $("page-" + n).classList.toggle("hidden", n !== p));
+    Object.keys(TITLES).forEach((n) => $("page-" + n).classList.toggle("hidden", n !== p));
     $("pageTitle").textContent = TITLES[p];
-    if (p === "tasks") loadTasks();
-    if (p === "employees") loadEmployees(opts.department_id || 0, opts.employee_id || 0);
+    if (p === "employees") { $("empDept").value = opts.department_id || ""; selEmp = +opts.employee_id || 0; }
+    if (p === "leaves") { $("leaveEmp").value = opts.employee_id || ""; leaveDate = opts.date || ""; }
+    loadPage();
+  }
+  // (re)load whatever is on screen
+  function loadPage() {
+    if (curPage === "tasks") return loadTasks();
+    if (curPage === "employees") return loadEmployees(+$("empDept").value || 0, selEmp);
+    if (curPage === "departments") return loadDepartments();
+    if (curPage === "leaves") return loadLeaves();
+    if (curPage === "calendar") return loadCalendar();
+  }
+  let selEmp = 0, leaveDate = "";
+
+  // ── small helpers: toast, rows that flash when they change, modal dialog ──
+  let toastT = null, flashing = false;
+  function toast(text, bad) { const t = $("toast"); t.textContent = text; t.className = "toast" + (bad ? " bad" : ""); clearTimeout(toastT); toastT = setTimeout(() => t.classList.add("hidden"), 4500); }
+  // sets table rows; after a change, the rows that are new or different flash
+  function setRows(tb, html) {
+    const prev = tb._prev || {};
+    tb.innerHTML = html;
+    const now = {};
+    tb.querySelectorAll("tr[data-key]").forEach((tr) => { now[tr.dataset.key] = tr.innerHTML; if (flashing && prev[tr.dataset.key] !== tr.innerHTML) setTimeout(() => tr.classList.add("new"), 50); });
+    tb._prev = now;
+  }
+  const opt = (list, sel) => list.map(([v, l]) => `<option value="${esc(v)}"${String(v) === String(sel) ? " selected" : ""}>${esc(l)}</option>`).join("");
+  const peopleOpts = (skip) => META.people.filter((p) => p.id !== skip).map((p) => [p.id, `${p.name} (${p.department})`]);
+  const deptOpts = (skip) => META.departments.filter((d) => d.id !== skip).map((d) => [d.id, d.name]);
+
+  // modal(title, html, buttons) -> {el, body, close, err(text)}; buttons: [{label, cls, onClick(dlg)}]
+  function modal(title, html, buttons) {
+    const el = document.createElement("div"); el.className = "modal";
+    el.innerHTML = `<form class="modal-card" autocomplete="off"><h3>${esc(title)}</h3><div class="modal-body">${html}</div><div class="msg bad modal-err"></div><div class="btns"></div></form>`;
+    const d = { el, body: el.querySelector(".modal-body"), close: () => el.remove(), err: (t) => { el.querySelector(".modal-err").textContent = t || ""; } };
+    buttons.forEach((b, i) => {
+      const x = document.createElement("button"); x.type = i === 0 && !b.cancel ? "submit" : "button"; x.className = "btn " + (b.cls || ""); x.textContent = b.label;
+      if (b.cancel) x.onclick = () => d.close(); else if (x.type === "button") x.onclick = () => b.onClick(d);
+      el.querySelector(".btns").appendChild(x); b.el = x;
+    });
+    const first = buttons.find((b) => !b.cancel);
+    el.querySelector("form").addEventListener("submit", async (e) => { e.preventDefault(); if (!first || first.el.disabled) return; first.el.disabled = true; try { await first.onClick(d); } finally { first.el.disabled = false; } });
+    el.addEventListener("mousedown", (e) => { if (e.target === el) d.close(); });
+    document.body.appendChild(el);
+    const f = el.querySelector("input,select,textarea"); if (f && !matchMedia("(max-width:900px)").matches) f.focus();
+    return d;
+  }
+  // a form in a dialog; resolves with {name: value} or null if cancelled
+  // field: {n, label, type?, options?, value?, req?, ph?}
+  function ask(title, fields, okLabel) {
+    return new Promise((res) => {
+      const html = fields.map((f) => {
+        const lab = `<label>${esc(f.label)}`;
+        if (f.type === "select") return `${lab}<select name="${f.n}">${opt(f.options, f.value)}</select></label>`;
+        if (f.type === "textarea") return `${lab}<textarea name="${f.n}" rows="2" placeholder="${esc(f.ph || "")}">${esc(f.value || "")}</textarea></label>`;
+        return `${lab}<input name="${f.n}" type="${f.type || "text"}" value="${esc(f.value || "")}" placeholder="${esc(f.ph || "")}"></label>`;
+      }).join("");
+      let done = false;
+      const d = modal(title, html, [
+        { label: okLabel || "Continue", cls: "primary", onClick: (dd) => {
+          const v = {};
+          for (const f of fields) { v[f.n] = dd.body.querySelector(`[name="${f.n}"]`).value.trim(); if (f.req && !v[f.n]) return dd.err(`${f.label} is needed.`); }
+          done = true; dd.close(); res(v);
+        } },
+        { label: "Cancel", cancel: true },
+      ]);
+      new MutationObserver((_, ob) => { if (!document.body.contains(d.el)) { ob.disconnect(); if (!done) res(null); } }).observe(document.body, { childList: true });
+    });
+  }
+  // the confirm step: shows the plan from /api/ops/preview, only then calls /api/ops. Resolves with the result or null.
+  async function act(action, params) {
+    let pv;
+    try { pv = await (await api("/api/ops/preview", { method: "POST", body: JSON.stringify({ action, params }) })).json(); }
+    catch { toast("Connection problem. Please try again.", true); return null; }
+    return new Promise((res) => {
+      const blocked = !pv.ok || (pv.conflicts || []).length || (pv.missing || []).length;
+      const html = `<dl class="plan">${(pv.rows || []).map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>${(pv.warnings || []).map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}${(pv.conflicts || []).map((w) => `<div class="bad-line">✕ ${esc(w)}</div>`).join("")}${(pv.missing || []).map((w) => `<div class="bad-line">Missing: ${esc(w)}</div>`).join("")}`;
+      let done = false;
+      const d = modal(pv.title || "Confirm", html, [
+        { label: "Confirm", cls: pv.danger ? "danger" : "primary", onClick: async (dd) => {
+          if (blocked) return dd.err("This cannot be done as it is.");
+          dd.err("");
+          const r = await api("/api/ops", { method: "POST", body: JSON.stringify({ action, params }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) return dd.err(j.detail || "Could not save the change.");
+          done = true; dd.close(); res(j);
+        } },
+        { label: "Cancel", cancel: true },
+      ]);
+      if (blocked) d.el.querySelector(".btns .btn").disabled = true;
+      new MutationObserver((_, ob) => { if (!document.body.contains(d.el)) { ob.disconnect(); if (!done) res(null); } }).observe(document.body, { childList: true });
+    });
+  }
+  // after any change (button or agent): refresh meta + selects, the recent list and the page on screen, flash what changed
+  async function refreshAfter(areas, summary) {
+    areas = areas || [];
+    if (areas.some((a) => ["employees", "departments", "meta"].includes(a)) || !areas.length) await refreshMeta();
+    flashing = true;
+    try { await Promise.all([loadRecent(), loadPage()]); } finally { setTimeout(() => (flashing = false), 300); }
+    if (summary) toast(summary);
+  }
+  async function change(action, params) { const j = await act(action, params); if (j) await refreshAfter(j.areas, j.summary); return j; }
+  async function refreshMeta() {
+    const keep = { dep: F("department").value, emp: F("employee").value, ed: $("empDept").value, le: $("leaveEmp").value };
+    META = await (await api("/api/meta")).json();
+    fillSelects();
+    if (META.departments.some((d) => String(d.id) === keep.dep)) { F("department").value = keep.dep; fillPeople(+keep.emp); }
+    if (keep.ed) $("empDept").value = keep.ed;
+    if (keep.le) $("leaveEmp").value = keep.le;
   }
 
   // ── employees (the agent opens this page when it checks people, so you see what it sees) ──
   let empSeq = 0;
   async function loadEmployees(deptId, empId) {
     const mySeq = ++empSeq;
-    $("empDept").value = deptId || "";
+    $("empDept").value = deptId || ""; selEmp = empId || 0;
     const r = await (await api("/api/employees" + (deptId ? "?department_id=" + deptId : ""))).json();
     if (mySeq !== empSeq) return;
     $("empCount").textContent = `${r.department}: ${r.count} people`;
-    $("empRows").innerHTML = r.employees.map((e) => `<tr data-id="${e.id}" class="${e.id === empId ? "sel" : ""}"><td><b>${esc(e.name)}</b></td><td>${esc(e.department)}</td><td>${e.role.toLowerCase()}</td><td>${e.open_tasks}</td><td><span class="pill ${e.on_leave_today ? "leave" : "ok"}">${e.on_leave_today ? "On leave" : "Available"}</span></td></tr>`).join("");
+    setRows($("empRows"), r.employees.map((e) => `<tr data-key="${e.id}" data-id="${e.id}" class="${e.id === empId ? "sel" : ""}"><td><b>${esc(e.name)}</b></td><td>${esc(e.department)}</td><td>${e.role.toLowerCase()}</td><td>${e.open_tasks}</td><td><span class="pill ${e.on_leave_today ? "leave" : "ok"}">${e.on_leave_today ? "On leave" : "Available"}</span></td></tr>`).join(""));
     $("empRows").querySelectorAll("tr").forEach((tr) => tr.addEventListener("click", () => showEmployee(+tr.dataset.id, tr)));
     if (empId) { const tr = $("empRows").querySelector(`tr[data-id="${empId}"]`); showEmployee(empId, tr); tr?.scrollIntoView({ block: "nearest" }); }
   }
   let selSeq = 0;
   async function showEmployee(id, tr) {
     $("empRows").querySelectorAll("tr").forEach((x) => x.classList.toggle("sel", x === tr));
-    const mySel = ++selSeq;
-    const d = await (await api("/api/employees/" + id)).json();
+    const mySel = ++selSeq; selEmp = id;
+    const rr = await api("/api/employees/" + id), d = await rr.json();
     if (mySel !== selSeq) return;
-    $("empDetail").innerHTML = `<h3>${esc(d.name)}</h3><dl class="kv"><dt>Department</dt><dd>${esc(d.department)}</dd><dt>Role</dt><dd>${d.role.toLowerCase()}</dd><dt>Email</dt><dd>${esc(d.email)}</dd><dt>Today</dt><dd>${d.on_leave_today ? "On leave" : "Available"}</dd><dt>Tasks</dt><dd>${d.tasks_open} open, ${d.tasks_overdue} overdue</dd>${d.upcoming_leaves.length ? `<dt>Leave</dt><dd>${d.upcoming_leaves.map((l) => `${l.from_date} → ${l.to_date}`).join(", ")}</dd>` : ""}</dl>${d.open_tasks.map((t) => `<div class="mini-task"><b>${esc(t.title)}</b><br><small>${t.code} · due ${t.due} · ${t.status}</small></div>`).join("")}`;
+    if (!rr.ok) { selEmp = 0; $("empDetail").innerHTML = `<div class="hint">Pick an employee to see the details.</div>`; return; }
+    $("empDetail").innerHTML = `<h3>${esc(d.name)}</h3><div class="actions" data-id="${d.id}"><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="move">Move department</button><button class="btn sm danger-o" data-a="remove">Remove</button></div><dl class="kv"><dt>Department</dt><dd>${esc(d.department)}</dd><dt>Role</dt><dd>${d.role.toLowerCase()}</dd><dt>Email</dt><dd>${esc(d.email)}</dd><dt>Today</dt><dd>${d.on_leave_today ? "On leave" : "Available"}</dd><dt>Tasks</dt><dd>${d.tasks_open} open, ${d.tasks_overdue} overdue</dd>${d.upcoming_leaves.length ? `<dt>Leave</dt><dd>${d.upcoming_leaves.map((l) => `${l.from_date} → ${l.to_date}`).join(", ")}</dd>` : ""}</dl>${d.open_tasks.map((t) => `<div class="mini-task"><b>${esc(t.title)}</b><br><small>${t.code} · due ${t.due} · ${t.status}</small></div>`).join("")}`;
   }
   $("empDept").addEventListener("change", () => loadEmployees(+$("empDept").value, 0));
+  const ROLES = [["EMPLOYEE", "Employee"], ["MANAGER", "Manager"], ["ADMIN", "Admin"]];
+  $("empAdd").addEventListener("click", async () => {
+    const v = await ask("Add employee", [{ n: "name", label: "Name", req: 1 }, { n: "department", label: "Department", type: "select", options: deptOpts(), value: $("empDept").value }, { n: "role", label: "Role", type: "select", options: ROLES }, { n: "email", label: "Email (optional)", type: "email" }], "Continue");
+    if (!v) return;
+    const p = { name: v.name, department: +v.department, role: v.role }; if (v.email) p.email = v.email;
+    await change("employee.create", p);
+  });
+  $("empDetail").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const id = +b.parentElement.dataset.id, who = META.people.find((p) => p.id === id); if (!who) return;
+    if (b.dataset.a === "edit") {
+      const v = await ask("Edit " + who.name, [{ n: "name", label: "Name", value: who.name, req: 1 }, { n: "role", label: "Role", type: "select", options: ROLES, value: who.role }, { n: "email", label: "Email", type: "email", value: $("empDetail").querySelector("dl dd:nth-of-type(3)")?.textContent || "" }], "Continue");
+      if (v) await change("employee.update", { employee_id: id, name: v.name, role: v.role, email: v.email });
+    } else if (b.dataset.a === "move") {
+      const v = await ask("Move " + who.name, [{ n: "department", label: "New department", type: "select", options: deptOpts(who.department_id) }], "Continue");
+      if (v) await change("employee.move", { employee_id: id, department: +v.department });
+    } else if (b.dataset.a === "remove") {
+      const params = { employee_id: id };
+      const pv = await (await api("/api/ops/preview", { method: "POST", body: JSON.stringify({ action: "employee.delete", params }) })).json();
+      if ((pv.conflicts || []).some((c) => /task/i.test(c))) {
+        const v = await ask("Remove " + who.name, [{ n: "to", label: pv.conflicts.join(" ") + " What should happen to them?", type: "select", options: [["", "Delete the open tasks"], ...peopleOpts(id).map(([i, l]) => ["g" + i, "Give them to " + l])] }], "Continue");
+        if (!v) return;
+        if (v.to) params.reassign_to = +v.to.slice(1); else params.delete_open_tasks = true;
+      }
+      const j = await act("employee.delete", params);
+      if (j) { $("empDetail").innerHTML = `<div class="hint">Pick an employee to see the details.</div>`; selEmp = 0; await refreshAfter(j.areas, j.summary); }
+    }
+  });
   document.querySelectorAll("nav a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openPage(a.dataset.page); }));
 
   // ── form ──
@@ -63,10 +201,122 @@
     const { tasks } = await (await api("/api/tasks")).json();
     $("recent").innerHTML = tasks.slice(0, 6).map((t) => `<div class="recent-item" data-code="${t.code}"><b>${esc(t.title)}</b><small>${esc(t.assignee)} · ${esc(t.department)} · due ${t.due_date} · ${t.code}</small></div>`).join("");
   }
+  let TASKS = [];
   async function loadTasks() {
-    const { tasks } = await (await api("/api/tasks")).json();
-    $("taskRows").innerHTML = tasks.map((t) => `<tr data-code="${t.code}"><td>${t.code}</td><td>${esc(t.title)}</td><td>${esc(t.assignee)}</td><td>${esc(t.department)}</td><td>${t.due_date} ${t.due_time}</td><td>${t.frequency.replace("_", " ")}</td><td><span class="pill ${t.status}">${t.status}</span></td><td>${t.created_via.startsWith("agent") ? "AI Agent" : esc(t.given_by)}</td></tr>`).join("");
+    const st = $("taskStatus").value;
+    const { tasks } = await (await api("/api/tasks" + (st ? "?status=" + st : ""))).json();
+    TASKS = tasks;
+    setRows($("taskRows"), tasks.map((t) => `<tr data-key="${t.code}" data-code="${t.code}"><td>${t.code}</td><td>${esc(t.title)}</td><td>${esc(t.assignee)}</td><td>${esc(t.department)}</td><td>${t.due_date} ${t.due_time}</td><td>${t.frequency.replace("_", " ")}</td><td>${esc(t.priority || "normal")}</td><td><span class="pill ${t.status}">${t.status}</span></td><td>${t.created_via.startsWith("agent") ? "AI Agent" : esc(t.given_by)}</td><td class="acts"><button class="btn sm" data-a="status">${t.status === "done" ? "Reopen" : "Done"}</button><button class="btn sm" data-a="edit">Edit</button><button class="btn sm" data-a="reassign">Reassign</button><button class="btn sm danger-o" data-a="delete">Delete</button></td></tr>`).join("") || `<tr><td colspan="10" class="hint">No tasks.</td></tr>`);
   }
+  $("taskStatus").addEventListener("change", loadTasks);
+  $("taskRows").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const code = b.closest("tr").dataset.code, t = TASKS.find((x) => x.code === code); if (!t) return;
+    if (b.dataset.a === "status") await change("task.status", { task_codes: [code], status: t.status === "done" ? "pending" : "done" });
+    else if (b.dataset.a === "delete") await change("task.delete", { task_codes: [code] });
+    else if (b.dataset.a === "reassign") {
+      const v = await ask("Reassign " + code, [{ n: "to", label: "Give it to", type: "select", options: peopleOpts(t.assignee_id) }], "Continue");
+      if (v) await change("task.reassign", { task_codes: [code], to_employee_id: +v.to });
+    } else if (b.dataset.a === "edit") {
+      const v = await ask("Edit " + code, [{ n: "title", label: "Title", value: t.title, req: 1 }, { n: "due_date", label: "Due date", type: "date", value: t.due_date }, { n: "due_time", label: "Time", type: "time", value: t.due_time }, { n: "frequency", label: "Repeats", type: "select", options: META.frequencies.map((f) => [f, f.replace("_", " ")]), value: t.frequency }, { n: "priority", label: "Priority", type: "select", options: [["low", "Low"], ["normal", "Normal"], ["high", "High"]], value: t.priority || "normal" }], "Continue");
+      if (v) await change("task.update", { task_code: code, ...v });
+    }
+  });
+
+  // ── departments ──
+  let DEPS = [];
+  async function loadDepartments() {
+    const { departments } = await (await api("/api/departments")).json();
+    DEPS = departments;
+    setRows($("depRows"), departments.map((d) => `<tr data-key="${d.id}" data-id="${d.id}"><td><b>${esc(d.name)}</b></td><td>${d.people}</td><td>${d.open_tasks}</td><td class="acts"><button class="btn sm" data-a="rename">Rename</button><button class="btn sm danger-o" data-a="remove">Remove</button></td></tr>`).join(""));
+  }
+  $("depAdd").addEventListener("click", async () => { const v = await ask("Add department", [{ n: "name", label: "Name", req: 1 }], "Continue"); if (v) await change("department.create", { name: v.name }); });
+  $("depRows").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const id = +b.closest("tr").dataset.id, d = DEPS.find((x) => x.id === id); if (!d) return;
+    if (b.dataset.a === "rename") { const v = await ask("Rename " + d.name, [{ n: "name", label: "New name", value: d.name, req: 1 }], "Continue"); if (v) await change("department.rename", { department: id, name: v.name }); }
+    else {
+      const params = { department: id };
+      if (d.people > 0) {
+        const v = await ask("Remove " + d.name, [{ n: "to", label: `${d.people} people work here. Move them to`, type: "select", options: deptOpts(id) }], "Continue");
+        if (!v) return;
+        params.move_to = +v.to;
+      }
+      await change("department.delete", params);
+    }
+  });
+
+  // ── leaves ──
+  let LEAVES = [];
+  const LTYPES = [["casual", "Casual"], ["medical", "Medical"], ["half_day", "Half day"], ["other", "Other"]];
+  async function loadLeaves() {
+    const q = new URLSearchParams(); const emp = $("leaveEmp").value;
+    if (emp) q.set("employee_id", emp);
+    if (leaveDate) q.set("date", leaveDate);
+    if ($("leavePast").checked) q.set("all", "true");
+    const { leaves } = await (await api("/api/leaves?" + q)).json();
+    LEAVES = leaves;
+    $("leaveNote").textContent = leaveDate ? `On leave on ${leaveDate}` : "";
+    setRows($("leaveRows"), leaves.map((l) => `<tr data-key="${l.id}" data-id="${l.id}"><td><b>${esc(l.employee)}</b></td><td>${esc(l.department)}</td><td>${l.from_date}</td><td>${l.to_date}</td><td>${esc(String(l.type).replace("_", " "))}</td><td>${esc(l.reason)}</td><td class="acts"><button class="btn sm" data-a="edit">Edit</button><button class="btn sm danger-o" data-a="cancel">Cancel leave</button></td></tr>`).join("") || `<tr><td colspan="7" class="hint">No leaves.</td></tr>`);
+  }
+  $("leaveEmp").addEventListener("change", () => { leaveDate = ""; loadLeaves(); });
+  $("leavePast").addEventListener("change", loadLeaves);
+  $("leaveAdd").addEventListener("click", async () => {
+    const v = await ask("Add leave", [{ n: "emp", label: "Employee", type: "select", options: peopleOpts(), value: $("leaveEmp").value }, { n: "from", label: "From", type: "date", req: 1, value: META.today }, { n: "to", label: "To", type: "date", req: 1, value: META.today }, { n: "type", label: "Type", type: "select", options: LTYPES }, { n: "reason", label: "Reason", req: 1 }, { n: "give", label: "Give their tasks in these days to (optional)", type: "select", options: [["", "Nobody"], ...peopleOpts().map(([i, l]) => ["g" + i, l])] }], "Continue");
+    if (!v) return;
+    const p = { employee_id: +v.emp, from_date: v.from, to_date: v.to, type: v.type, reason: v.reason };
+    if (v.give) p.reassign_to = +v.give.slice(1);
+    await change("leave.create", p);
+  });
+  $("leaveRows").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const id = +b.closest("tr").dataset.id, l = LEAVES.find((x) => x.id === id); if (!l) return;
+    if (b.dataset.a === "cancel") await change("leave.delete", { leave_id: id });
+    else {
+      const v = await ask(`Edit leave: ${l.employee}`, [{ n: "from", label: "From", type: "date", value: l.from_date, req: 1 }, { n: "to", label: "To", type: "date", value: l.to_date, req: 1 }, { n: "type", label: "Type", type: "select", options: LTYPES, value: l.type }, { n: "reason", label: "Reason", value: l.reason }], "Continue");
+      if (v) await change("leave.update", { leave_id: id, from_date: v.from, to_date: v.to, type: v.type, reason: v.reason });
+    }
+  });
+
+  // ── calendar ──
+  let HOLS = [];
+  const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  async function loadCalendar() {
+    const c = await (await api("/api/calendar")).json();
+    HOLS = c.holidays;
+    setRows($("holRows"), c.holidays.map((h) => `<tr data-key="${h.date}" data-date="${h.date}"><td>${h.date}</td><td>${esc(h.name)}</td><td class="acts"><button class="btn sm" data-a="edit">Edit</button><button class="btn sm danger-o" data-a="remove">Remove</button></td></tr>`).join("") || `<tr><td colspan="3" class="hint">No holidays.</td></tr>`);
+    $("weekOff").innerHTML = DAYS.map((d) => `<label class="check"><input type="checkbox" value="${d}" ${c.weekly_off.includes(d) ? "checked" : ""}> ${d.slice(0, 3)}</label>`).join("");
+    $("weekMsg").textContent = ""; $("weekMsg").className = "msg";
+  }
+  $("holAdd").addEventListener("click", async () => { const v = await ask("Add holiday", [{ n: "date", label: "Date", type: "date", req: 1 }, { n: "name", label: "Name", req: 1 }], "Continue"); if (v) await change("holiday.create", { date: v.date, name: v.name }); });
+  $("holRows").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const date = b.closest("tr").dataset.date, h = HOLS.find((x) => x.date === date); if (!h) return;
+    if (b.dataset.a === "remove") await change("holiday.delete", { date });
+    else { const v = await ask("Edit holiday", [{ n: "date", label: "Date", type: "date", value: h.date, req: 1 }, { n: "name", label: "Name", value: h.name, req: 1 }], "Continue"); if (v) await change("holiday.update", { date, new_date: v.date, name: v.name }); }
+  });
+  $("weekOff").addEventListener("change", (e) => {
+    const on = [...$("weekOff").querySelectorAll("input:checked")];
+    if (on.length > 3) { e.target.checked = false; $("weekMsg").textContent = "At most 3 days."; $("weekMsg").className = "msg bad"; } else $("weekMsg").textContent = "";
+  });
+  $("weekSave").addEventListener("click", async () => {
+    const days = [...$("weekOff").querySelectorAll("input:checked")].map((i) => i.value);
+    await change("settings.weekly_off", { days });
+  });
+
+  // ── undo: shows the last change, then applies "undo" through the same confirm step ──
+  $("undoBtn").addEventListener("click", async () => {
+    const { changes } = await (await api("/api/changes")).json();
+    const last = (changes || []).find((c) => !c.undone);
+    if (!last) return toast("Nothing to undo.");
+    const hist = changes.slice(0, 5).map((c) => `<div class="hist${c.undone ? " undone" : ""}">${esc(c.summary)}${c.undone ? " (undone)" : ""}<small>${esc(String(c.ts || "").replace("T", " ").slice(0, 16))}${c.via ? " · " + esc(c.via) : ""}</small></div>`).join("");
+    const go = await new Promise((res) => {
+      let ok = false;
+      const d = modal("Undo last change", `<div class="hist-head">Recent changes (the newest not yet undone is undone)</div>${hist}`, [{ label: "Undo it", cls: "primary", onClick: (dd) => { ok = true; dd.close(); res(true); } }, { label: "Close", cancel: true }]);
+      new MutationObserver((_, ob) => { if (!document.body.contains(d.el)) { ob.disconnect(); if (!ok) res(false); } }).observe(document.body, { childList: true });
+    });
+    if (go) await change("undo", {});
+  });
   function flashRow(code) {
     setTimeout(() => document.querySelectorAll(`[data-code="${code}"]`).forEach((n) => n.classList.add("new")), 50);
   }
@@ -142,14 +392,21 @@
   function renderApproval(c) {
     const a = $("approval");
     a.classList.remove("hidden");
-    a.innerHTML = `<h4>${esc(c.heading)}: ${esc(c.title)}</h4><dl>${c.rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>${c.warnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}<div class="btns"><button class="btn primary" id="apOk" ${c.blocked ? "disabled" : ""}>Confirm</button><button class="btn" id="apNo">Cancel</button></div>`;
+    a.innerHTML = `<h4>${esc(c.heading)}: ${esc(c.title)}</h4><dl>${c.rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>${c.warnings.map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("")}<div class="btns"><button class="btn ${c.danger ? "danger" : "primary"}" id="apOk" ${c.blocked ? "disabled" : ""}>Confirm</button><button class="btn" id="apNo">Cancel</button></div>`;
     $("apOk").onclick = async () => {
       $("apOk").disabled = true;
       const r = await api("/api/agent/confirm", { method: "POST" });
       const j = await r.json();
-      if (r.ok) onCreated(j.task); else { bubble("err", j.detail || "Could not create"); $("apOk").disabled = false; }
+      if (!r.ok) { bubble("err", j.detail || "Could not save"); $("apOk").disabled = false; return; }
+      if (j.kind === "change") onChanged(j.areas, j.summary); else onCreated(j.task);
     };
-    $("apNo").onclick = async () => { await api("/api/agent/cancel", { method: "POST" }); a.classList.add("hidden"); bubble("ai", "Okay, cancelled. Nothing was created."); };
+    $("apNo").onclick = async () => { await api("/api/agent/cancel", { method: "POST" }); a.classList.add("hidden"); bubble("ai", "Okay, cancelled. Nothing was changed."); };
+  }
+  // a change saved through the agent (spoken yes, or the Confirm button): refresh what is on screen and flash what changed
+  async function onChanged(areas, summary) {
+    $("approval").classList.add("hidden");
+    if (summary) bubble("ai", `Done. ${summary}`);
+    await refreshAfter(areas, summary);
   }
   async function onCreated(t) {
     $("approval").classList.add("hidden");
@@ -207,6 +464,7 @@
           const ev = JSON.parse(line);
           if (ev.type === "step") renderStep(ev);
           else if (ev.type === "page") openPage(ev.page, ev);
+          else if (ev.type === "changed") { await Promise.all(fills); if (!stale()) { $("approval").classList.add("hidden"); refreshAfter(ev.areas, ev.summary); } }
           else if (ev.type === "choices") setChips(ev.options);
           else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
           else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.card); }
