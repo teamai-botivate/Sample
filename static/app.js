@@ -596,13 +596,16 @@
     quickAck(text);
     handleUtterance(text);
   }
-  // the moment you finish speaking the agent says a short "Ji sir." (already prepared, so it is instant) while the real answer is being worked out
-  const ACKS = ["Ji sir.", "Haan sir.", "Achha sir.", "Theek hai sir."]; let lastAck = -1;
+  // a short, quick acknowledgement the moment you finish (already prepared, so it is instant), but only now and then and never the same one
+  // twice in a row, so it sounds like a person and not like a machine saying "Ji sir" every time. The agent is told when one was said.
+  const ACKS = ["Ji sir.", "Haan sir.", "Achha.", "Theek hai sir.", "Bilkul.", "Samjha sir.", "Hmm, achha."]; let lastAck = -1, sinceAck = 9;
   function quickAck(text) {
     const w = words(text).join(" "), n = words(text).length;
-    if (!live || speaking || (n <= 6 && CANCEL_RE.test(w)) || (n <= 5 && STOP_RE.test(w))) return;
-    let i; do { i = Math.floor(Math.random() * ACKS.length); } while (i === lastAck);
-    lastAck = i; ackNext = true; say(ACKS[i]);
+    sinceAck++;
+    if (!live || speaking || n < 4 || (n <= 6 && CANCEL_RE.test(w)) || (n <= 5 && STOP_RE.test(w))) return; // short answers like "haan" get a direct reply
+    if (sinceAck < 3 || Math.random() > 0.6) return; // at most one in three turns, and not even every time
+    let k; do { k = Math.floor(Math.random() * ACKS.length); } while (k === lastAck);
+    lastAck = k; sinceAck = 0; ackNext = true; say(ACKS[k]);
   }
   let starting = false;
   async function startLive(hello) {
