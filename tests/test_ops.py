@@ -342,3 +342,36 @@ class SpeechSlipTests(unittest.TestCase):
         db.seed(conn)
         res = tools.find_employee(conn, "Ashok Naidu")
         self.assertEqual((res["status"], res["matches"][0]["name"]), ("resolved", "Ashok Nair"))
+
+
+class NamesAndNotesTests(unittest.TestCase):
+    def _conn(self):
+        from app import db
+        conn = db.connect(":memory:")
+        db.init(conn)
+        db.seed(conn)
+        return conn
+
+    def test_anjali_is_not_sanjay(self):
+        from app import tools
+        res = tools.find_employee(self._conn(), "Anjali Gupta")
+        self.assertEqual((res["status"], [m["name"] for m in res["matches"]]), ("resolved", ["Anjali Gupta"]))
+
+    def test_person_already_talked_about_is_remembered(self):
+        from app import agent, tools
+        conn = self._conn()
+        session = agent.Session(id="t")
+        session.known[tools.find_employee(conn, "Roshan Kumar")["matches"][0]["id"]] = "Roshan Kumar"
+        found = agent._use_known(session, tools.find_employee(conn, "Roshan"))
+        self.assertEqual((found["status"], found["matches"][0]["name"]), ("resolved", "Roshan Kumar"))
+
+    def test_notes_are_saved_forgotten_and_shown_in_the_prompt(self):
+        from app import agent
+        conn = self._conn()
+        session = agent.Session(id="t")
+        out = agent.execute_tool(conn, session, "remember", {"note": "Sir ko aap wali respectful bhasha pasand hai"}, lambda e: None, 1)
+        self.assertTrue(out["ok"])
+        self.assertIn("respectful bhasha", agent.system_prompt(conn))
+        self.assertFalse(agent.execute_tool(conn, session, "remember", {"note": "my api key is sk-123"}, lambda e: None, 2)["ok"])
+        agent.execute_tool(conn, session, "forget", {"note": "respectful bhasha"}, lambda e: None, 3)
+        self.assertNotIn("respectful bhasha", agent.system_prompt(conn))

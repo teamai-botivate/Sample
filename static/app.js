@@ -430,6 +430,8 @@
     const text = (raw || "").trim();
     if (!text) return;
     const w = words(text).join(" "), n = words(text).length;
+    // "hmm", "ek minute", "sochta hu": the user is thinking. Stay quiet and keep listening (about 5 s of patience), do not answer.
+    if (!busy && !speaking && n <= 6 && THINK_RE.test(w)) { patientUntil = Date.now() + 5000; showCaption(""); return; }
     if (n <= 6 && CANCEL_RE.test(w)) return stopWork(true, text);
     if (n <= 5 && STOP_RE.test(w)) return stopWork(false, text);
     // noise or an unreadable scrap (no real word): do not guess, ask again
@@ -628,12 +630,15 @@
     if (hold) { clearTimeout(hold.t); text = hold.text + " " + text; hold = null; showCaption(text); }
     // the sentence stops in the middle ("...bol do ki wo"): wait a moment for the rest instead of answering half of it
     if (DANGLING.test(words(text).join(" ")) && words(text).length >= 2) {
-      showCaption(text); const held = text; hold = { text: held, t: setTimeout(() => { hold = null; dispatch(held); }, 1400) }; return;
+      const w = words(text).join(" "), wait = Date.now() < patientUntil || THINKING_END.test(w) ? 5000 : 2800; // thinking aloud: up to 5 s, other half-sentences: about 3 s
+      showCaption(text); const held = text; hold = { text: held, t: setTimeout(() => { hold = null; dispatch(held); }, wait) }; return;
     }
     dispatch(text);
   }
-  const DANGLING = /(^| )(कि|वो|और|या|तो|को|से|का|की|के|में|ki|ke|ko|se|aur|ya|wo|woh|ka|mein|me|ke liye|ke lie|और)$/;
-  let hold = null;
+  const THINKING_END = /(सोच रहा (हूँ|हूं|हु)|सोच रही (हूँ|हूं|हु)|सोचता (हूँ|हूं)|बोल रहा था|बोल रही थी|soch raha (hu|hoon)|soch rahi (hu|hoon)|sochta (hu|hoon)|bol raha tha|bol rahi thi)( (कि|ki))?$/;
+  const DANGLING = new RegExp("(^| )(कि|वो|और|या|तो|को|से|का|की|के|में|साथ में|लेकिन|क्योंकि|जैसे|मतलब|यानी|ki|ke|ko|se|aur|ya|wo|woh|ka|mein|me|ke liye|ke lie|saath me|saath mein|lekin|kyunki|jaise|matlab)$|" + THINKING_END.source);
+  const THINK_RE = /^(hm+|umm*|uhh*|हम्म+|ek minute|ek second|ek min|एक मिनट|एक सेकंड|sochne do|सोचने दो|ruko|रुको|ruk jao|wait|hold on|let me think|sochta (hu|hoon)|सोचता (हूँ|हूं)|soch raha (hu|hoon)|सोच रहा (हूँ|हूं))( |$)/;
+  let hold = null, patientUntil = 0;
   function dispatch(text) {
     showCaption("");
     // no waiting: the request goes out the moment you finish. If you add more right after (within 2.5 s) while the agent has
@@ -667,11 +672,15 @@
     if (live || starting) return;
     starting = true;
     $("agentNote").textContent = "Connecting the microphone…";
+    if (hello) say(hello); // the greeting starts at once, while the microphone and the listening connection are still being set up
     try {
       ctx = new AudioContext(); ctx.resume(); // created inside the tap, so the browser lets it run
-      let j = await openToken("");
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-      await ctx.audioWorklet.addModule("/static/voice-worklet.js");
+      let j;
+      [j, stream] = await Promise.all([ // all three at the same time: the ticket, the microphone, the audio module
+        openToken(""),
+        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }),
+        ctx.audioWorklet.addModule("/static/voice-worklet.js"),
+      ]);
       try { ws = await openSocket(j); }
       catch (e) { if (j.engine !== "sarvam") throw e; j = await openToken("assembly"); ws = await openSocket(j); } // the Indian-language service is not reachable: use the other one
       const mine = ws;
@@ -680,7 +689,7 @@
         const d = JSON.parse(m.data);
         if (j.engine === "sarvam") {
           if (d.event === "transcript.partial" || d.event === "transcript.final") { if (d.event === "transcript.partial" && d.text) lastPartial = d.text; heard(d.text, d.event === "transcript.final"); }
-          else if (d.event === "vad.speech_end" && lastPartial && !isEcho(lastPartial)) quickAck(lastPartial); // you stopped talking: the short reply starts now, not after the text is final
+          else if (d.event === "vad.speech_end" && lastPartial && !isEcho(lastPartial) && !DANGLING.test(words(lastPartial).join(" "))) quickAck(lastPartial); // you stopped talking: the short reply starts now, not after the text is final
         }
         else if (d.type === "Turn") heard(d.transcript, d.end_of_turn && d.turn_is_formatted);
       };
@@ -694,7 +703,6 @@
       $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";
       refreshOrb();
       ACKS.forEach((a) => fetchClip(a)); // prepared now, so they play without any wait later
-      if (hello) say(hello);
     } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
     finally { starting = false; }
   }
@@ -712,6 +720,7 @@
     STATUS = await (await fetch("/api/status")).json();
     META = await (await api("/api/meta")).json();
     fillSelects(); await loadRecent();
+    fetchClip(greetText()); // the greeting is prepared before the first tap, so it starts the moment the agent opens
     if (!STATUS.ai) $("agentNote").textContent = "AI key not set on the server: the agent cannot answer yet.";
     if (!STATUS.listen) $("liveBtn").style.display = "none";
     const q = new URLSearchParams(location.search); // ?page=employees&open=1&demo=1 : open a page / the agent (no mic) / sample content, for screenshots and demos

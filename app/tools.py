@@ -88,6 +88,8 @@ def _word_score(q: str, name_word: str, floor: float = 0.8) -> float:
     if len(q) >= 3 and (name_word.startswith(q) or (len(fq) >= 3 and fn.startswith(fq))):
         return 0.9
     ratio = max(difflib.SequenceMatcher(None, q, name_word).ratio(), difflib.SequenceMatcher(None, fq, fn).ratio())
+    if fq[:1] != fn[:1] and ratio < 0.9:  # a different first letter is a different name (Anjali is not Sanjay)
+        return 0.0
     return ratio if ratio >= floor else 0.0
 
 
@@ -145,7 +147,7 @@ def find_employee(conn: sqlite3.Connection, query: str) -> dict[str, Any]:
     if len(matches) == 1:
         return {"status": "resolved", "query": query, "matches": matches}
     # two or more fit: only a clearly better match (a full name) is taken, a first name alone stays ambiguous
-    if matches[0]["score"] >= 0.99 and matches[0]["score"] - matches[1]["score"] >= 0.15 and len(q_tokens) >= 2:
+    if matches[0]["score"] >= 0.99 and matches[1]["score"] < 0.99 and len(q_tokens) >= 2:
         return {"status": "resolved", "query": query, "matches": matches[:1]}
     return {"status": "ambiguous", "query": query, "matches": matches}
 
