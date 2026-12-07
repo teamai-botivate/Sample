@@ -432,8 +432,22 @@
     const w = words(text).join(" "), n = words(text).length;
     if (n <= 6 && CANCEL_RE.test(w)) return stopWork(true, text);
     if (n <= 5 && STOP_RE.test(w)) return stopWork(false, text);
+    // noise or an unreadable scrap (no real word): do not guess, ask again
+    if (live && (!/[\p{L}\p{N}]/u.test(text) || (n === 1 && w.replace(/\s/g, "").length <= 2))) return askAgain();
     return send(text);
   }
+  function askAgain() {
+    const q = ["Sir, awaaz saaf nahi aayi, ek baar phir bolenge?", "Maaf kijiye sir, samajh nahi aaya. Dobara bataiye?", "Sir, theek se sunai nahi diya, phir se boliye."][Math.floor(Math.random() * 3)];
+    bubble("ai", q); say(q);
+  }
+  // nobody speaks for a while after the agent finished: ask once instead of sitting silent
+  let nudged = false;
+  setInterval(() => {
+    if (!live || busy || speaking || !spokeAt) return;
+    const idle = Date.now() - Math.max(spokeAt, lastHeardAt);
+    if (idle > 25000 && !nudged) { nudged = true; const q = "Sir, aap wahin hain? Koi task ya kaam bataiye, main sunta hoon."; bubble("ai", q); say(q); }
+    if (idle < 25000) nudged = false;
+  }, 3000);
   async function stopWork(cancelDraft, text) {
     bubble("user", text); $("agentText").value = "";
     interrupt(); fillEpoch++; curTurn++; curAbort?.abort(); busy = false;
@@ -562,7 +576,7 @@
       player.play().catch(() => res(false));
     });
   }
-  function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
+  function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; const mv = speechSynthesis.getVoices().find((v) => /^(hi|en-IN)/i.test(v.lang) && /(male|hemant|ravi|prabhat|rishi)/i.test(v.name) && !/female/i.test(v.name)); if (mv) u.voice = mv; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
   function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); try { player.removeAttribute("src"); player.load(); } catch {} window.speechSynthesis?.cancel(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
@@ -602,9 +616,11 @@
     return sock;
   }
   // what the listener heard: text so far (final = you finished the sentence)
+  let lastHeardAt = 0;
   function heard(raw, final) {
     const text = (raw || "").trim();
     if (!text) return;
+    lastHeardAt = Date.now();
     if (isEcho(text)) return; // the agent's own voice coming back through the speaker
     if (speaking && words(text).length >= 2) interrupt(); // you started talking: the agent stops and listens (barge-in)
     showCaption(text);

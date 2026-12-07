@@ -396,7 +396,7 @@ async def _sarvam_tts(text: str) -> bytes | None:
 async def _eleven_tts(text: str) -> bytes | None:
     """One spoken line from ElevenLabs (same voice id, steady settings so the tone does not change); None if it is not set or fails."""
     key, voice = config.ELEVENLABS_API_KEY(), config.ELEVENLABS_VOICE_ID()
-    if not key or not voice:
+    if not key or not voice or config.env("ELEVENLABS_ENABLED") != "1":  # off unless asked: it can be a different (female) voice and the free plan refuses it anyway
         return None
     payload = {"text": text, "model_id": config.ELEVENLABS_MODEL(),
                "voice_settings": {"stability": 0.6, "similarity_boost": 0.8, "style": 0.0, "use_speaker_boost": True}}

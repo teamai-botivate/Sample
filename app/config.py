@@ -40,7 +40,7 @@ OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-5.4-nano")      # noqa: E731  (f
 OPENAI_FALLBACK_MODEL = lambda: env("OPENAI_FALLBACK_MODEL", "gpt-4o")  # noqa: E731
 OPENAI_REASONING_EFFORT = lambda: env("OPENAI_REASONING_EFFORT", "none")  # noqa: E731  (no thinking time: only used by the newer model families)
 OPENAI_TTS_MODEL = lambda: env("OPENAI_TTS_MODEL", "tts-1")  # noqa: E731
-OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "nova")    # noqa: E731
+OPENAI_TTS_VOICE = lambda: env("OPENAI_TTS_VOICE", "onyx")    # noqa: E731
 OPENAI_BASE_URL = lambda: env("OPENAI_BASE_URL", "https://api.openai.com/v1")  # noqa: E731
 OPENAI_TTS_STYLE = lambda: env("OPENAI_TTS_STYLE", "Voice: a warm, polite young Indian woman from India, native Indian English accent (like a helpful Indian office colleague), never an American or British accent. Speak Hindi, Hinglish and English words with natural Indian pronunciation, including Indian names like Roshan, Sunil, Priya. Speak like a real person in a natural phone conversation: natural rhythm, small pauses, warm and respectful (calls the user Sir), never like reading a script. Tone: calm, friendly, professional. Keep exactly the same voice, pitch, pace and energy in every reply. Do not whisper, do not exaggerate.")  # noqa: E731
 ASSEMBLYAI_TOKEN_URL = lambda: env("ASSEMBLYAI_TOKEN_URL", "https://streaming.assemblyai.com/v3/token")  # noqa: E731
@@ -69,7 +69,7 @@ ELEVENLABS_MODEL = lambda: env("ELEVENLABS_MODEL", "eleven_flash_v2_5")      # n
 ELEVENLABS_URL = lambda: env("ELEVENLABS_URL", "https://api.elevenlabs.io/v1")  # noqa: E731
 ADMIN_NAME = "Satyendra"
 SARVAM_API_KEY = lambda: env("SARVAM_API_KEY")                               # noqa: E731
-SARVAM_SPEAKER = lambda: env("SARVAM_SPEAKER", "priya")                      # noqa: E731
+SARVAM_SPEAKER = lambda: env("SARVAM_SPEAKER", "shubh")                      # noqa: E731
 SARVAM_TEMPERATURE = lambda: min(1.0, max(0.01, float(env("SARVAM_TEMPERATURE", "0.2") or 0.2)))  # noqa: E731  (lower = every clip sounds more alike)
 SARVAM_MODEL = lambda: env("SARVAM_MODEL", "bulbul:v3")                      # noqa: E731
 SARVAM_URL = lambda: env("SARVAM_URL", "https://api.sarvam.ai/text-to-speech")  # noqa: E731
