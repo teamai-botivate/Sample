@@ -322,3 +322,10 @@ docker compose up --build
 - Files: `app/agent.py`, `CLAUDE.md`.
 - Why: Switching the OpenAI chat model to `gpt-5.4-mini`; 500 shared-budget tokens were tight for reasoning + multi-task arguments.
 - Verified: `python -m compileall app` passes. No behavior change for `gpt-4o`/`gpt-4o-mini` (they use the classic branch). Live check after Render env set (`LLM_PROVIDER=openai`, `OPENAI_MODEL=gpt-5.4-mini`, `OPENAI_REASONING_EFFORT=none`) via `/api/status`.
+
+### 2026-12-09 — Premium UI polish + living agent orb (branch `Prabhat`)
+- What: Visual-only frontend refresh, no JS/structure changes. Added decorative children inside `#orb` (two ripple rings + a 5-bar voice waveform). Appended a "Premium UI polish" block at the end of `style.css`: refined theme (sidebar, sticky blurred topbar, cards, inputs, buttons, tables, scrollbars, toast), a glassier agent panel + gradient header, and a multi-layer 3D orb whose state comes from the existing `.orb.<mode>` classes via `:has()` — idle breathe, **listening = blue ripple**, **speaking = violet + dancing wave bars**, **thinking = amber**; state text color shifts too. `prefers-reduced-motion` respected. JS untouched: `setOrb()` only sets `className`, so orb children persist.
+- Files: `static/index.html`, `static/style.css`, `CLAUDE.md`.
+- Why: Sir wanted the whole UI nicer and the "gola" (orb) to feel like a real, alive agent that is both working and talking.
+- Verified: CSS braces balanced (414/414), orb markup present, no `#orb` innerHTML anywhere in `app.js` (children stay). Visual check on Render branch `Prabhat` (commit `c59ae3e`).
+- TTS note (diagnosis only, not changed): primary voice is Sarvam Bulbul v3 (`hi-IN`, `shubh`); when all Sarvam keys fail (401/402/403/429 = no credit/rate) `_tts_full` silently falls back to OpenAI `tts-1`/`onyx` (English voice), which mispronounces Hindi ("chalan"→"chlan", "nikalta"→"niklta"). `sarvam.available()` only checks keys exist, so `/api/status` still says "sarvam". Fix = top-up Sarvam key(s); optional env-only fallback improvement = `OPENAI_TTS_MODEL=gpt-4o-mini-tts`.
