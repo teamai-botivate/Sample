@@ -107,7 +107,11 @@
 
 <section id="agentPanel" class="agent hidden" aria-label="AI Agent">
   <div class="agent-head">
-    <button type="button" class="orb big" id="orb" aria-label="Agent status"></button>
+    <button type="button" class="orb big" id="orb" aria-label="Agent status">
+      <span class="orb-ring r1" aria-hidden="true"></span>
+      <span class="orb-ring r2" aria-hidden="true"></span>
+      <span class="orb-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    </button>
     <div class="agent-name"><b>AI Agent</b><span id="agentState">Ready</span></div>
     <button id="agentMin" class="x" title="Minimise">–</button>
     <button id="agentClear" class="link" title="New chat">New</button>

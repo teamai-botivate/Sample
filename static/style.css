@@ -271,3 +271,174 @@ html,body{max-width:100%;overflow-x:hidden}
 @media(max-width:900px){.caption{margin:0 12px 6px}}
 
 .apsep{border:0;border-top:1px dashed var(--line,#d9dde8);margin:8px 0}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Premium UI polish — refined look for the whole app + a living agent orb.
+   Visual-only overrides (colors, shadows, motion); no structural changes, so
+   all existing element IDs/classes and JS behaviour stay intact.
+   ══════════════════════════════════════════════════════════════════════════ */
+:root{
+  --brand:#5a5cf0;--brand2:#8b5cf6;
+  --shadow-sm:0 1px 2px rgba(16,18,35,.06),0 1px 3px rgba(16,18,35,.04);
+  --shadow-md:0 8px 24px rgba(16,18,35,.09),0 2px 6px rgba(16,18,35,.05);
+  --shadow-lg:0 30px 80px -30px rgba(28,32,51,.45),0 10px 30px -18px rgba(28,32,51,.3);
+  --ring:0 0 0 3px rgba(90,92,240,.18);
+}
+html{scroll-behavior:smooth}
+body{
+  background:
+    radial-gradient(1200px 800px at 100% -10%,#eef0ff 0%,transparent 55%),
+    radial-gradient(1000px 700px at -10% 110%,#f3ecff 0%,transparent 50%),
+    var(--bg);
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+
+/* sidebar */
+.side{background:linear-gradient(180deg,#fff,#fbfbff);box-shadow:1px 0 0 var(--line),16px 0 44px -34px rgba(28,32,51,.35)}
+.brand{letter-spacing:-.2px}
+.logo{width:32px;height:32px;border-radius:10px;background:linear-gradient(135deg,var(--brand),var(--brand2));box-shadow:0 6px 16px -6px rgba(90,92,240,.7),inset 0 1px 0 rgba(255,255,255,.4);position:relative;overflow:hidden;transition:transform .25s,box-shadow .25s}
+.logo::after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,transparent 40%,rgba(255,255,255,.5) 50%,transparent 60%);transform:translateX(-120%);transition:transform .6s ease}
+.brand:hover .logo::after{transform:translateX(120%)}
+nav a{position:relative;border-radius:10px;transition:background .18s,color .18s,transform .18s}
+nav a:hover{background:#f2f3fb;transform:translateX(2px)}
+nav a.active{background:linear-gradient(135deg,#eef0ff,#f5f0ff);color:var(--brand);font-weight:650;box-shadow:inset 0 0 0 1px rgba(90,92,240,.12)}
+nav a.active::before{content:"";position:absolute;left:-12px;top:50%;transform:translateY(-50%);width:3px;height:18px;border-radius:3px;background:linear-gradient(var(--brand),var(--brand2))}
+
+/* topbar */
+.top{backdrop-filter:blur(8px) saturate(140%);background:rgba(255,255,255,.82);box-shadow:0 1px 0 var(--line),0 10px 28px -26px rgba(28,32,51,.5);position:sticky;top:0;z-index:20}
+.title{letter-spacing:-.3px}
+.who{padding:4px 10px 4px 4px;border-radius:999px;background:#f5f5fb;transition:background .2s}
+.who:hover{background:#eef0ff}
+.avatar{background:linear-gradient(135deg,#eef0ff,#f5f0ff);box-shadow:inset 0 0 0 1px rgba(90,92,240,.15)}
+
+/* cards */
+.card{border-radius:16px;box-shadow:var(--shadow-sm);transition:box-shadow .25s,border-color .25s,transform .25s}
+.card:hover{box-shadow:var(--shadow-md);border-color:#dcdff0}
+.modal-card{border-radius:18px;box-shadow:var(--shadow-lg);animation:panelIn .3s cubic-bezier(.2,.8,.2,1)}
+
+/* inputs */
+input,select,textarea{border-radius:10px;background:#fcfcff;transition:box-shadow .2s,border-color .2s,background .2s}
+input:hover,select:hover,textarea:hover{border-color:#cfd4ea}
+input:focus,select:focus,textarea:focus{border-color:var(--brand);box-shadow:var(--ring);background:#fff}
+
+/* buttons */
+.btn{border-radius:10px;background:#fff;transition:background .18s,box-shadow .18s,transform .12s,border-color .18s}
+.btn:hover{border-color:#cfd4ea;box-shadow:var(--shadow-sm)}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:linear-gradient(135deg,var(--brand),var(--brand2));box-shadow:0 8px 20px -8px rgba(90,92,240,.75),inset 0 1px 0 rgba(255,255,255,.25)}
+.btn.primary:hover{box-shadow:0 12px 26px -8px rgba(90,92,240,.8),inset 0 1px 0 rgba(255,255,255,.3);filter:brightness(1.03)}
+.btn.danger{box-shadow:0 8px 20px -10px rgba(220,38,38,.7)}
+.btn.sm{border-radius:8px}
+
+/* tables */
+.tbl tbody tr{transition:background .15s}
+.tbl tbody tr:hover{background:#f8f9ff}
+.tbl th{font-weight:650;letter-spacing:.03em;text-transform:uppercase;font-size:11px}
+
+/* scrollbars + toast */
+*::-webkit-scrollbar{width:10px;height:10px}
+*::-webkit-scrollbar-thumb{background:#d7daea;border-radius:999px;border:2px solid transparent;background-clip:padding-box}
+*::-webkit-scrollbar-thumb:hover{background:#c2c7dd;background-clip:padding-box}
+*::-webkit-scrollbar-track{background:transparent}
+.toast{border-radius:12px;box-shadow:var(--shadow-lg);animation:toastIn .3s ease}
+@keyframes toastIn{from{opacity:0;transform:translate(-50%,12px)}to{opacity:1;transform:translate(-50%,0)}}
+
+/* ── agent panel ───────────────────────────────────────────────────────── */
+.agent{
+  border-radius:20px;border:1px solid rgba(255,255,255,.6);
+  background:linear-gradient(180deg,#fff,#fbfbff);
+  box-shadow:var(--shadow-lg),inset 0 1px 0 rgba(255,255,255,.9);
+  backdrop-filter:blur(10px);
+  animation:panelIn .35s cubic-bezier(.2,.8,.2,1);
+}
+@keyframes panelIn{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
+.agent-head{
+  position:relative;
+  background:
+    radial-gradient(120px 80px at 18% 0%,rgba(139,92,246,.16),transparent 70%),
+    radial-gradient(160px 90px at 100% 0%,rgba(90,92,240,.14),transparent 70%),
+    linear-gradient(180deg,#fff,#f7f7ff);
+  border-bottom:1px solid rgba(90,92,240,.1);
+  transition:box-shadow .5s ease;
+}
+.agent-name b{font-size:14px;letter-spacing:-.2px}
+.agent-name span{font-size:12px;color:var(--mute);transition:color .3s}
+.agent-head:has(.orb.listening) .agent-name span{color:#2563eb}
+.agent-head:has(.orb.speaking) .agent-name span{color:#a21caf}
+.agent-head:has(.orb.thinking) .agent-name span{color:#c2410c}
+.agent-head:has(.orb.speaking){box-shadow:0 12px 30px -22px rgba(192,38,211,.6)}
+
+/* chat bubbles */
+.agent .bubble{border-radius:16px;box-shadow:0 1px 2px rgba(16,18,35,.05);animation:bubbleIn .25s ease}
+@keyframes bubbleIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.bubble.ai{background:linear-gradient(180deg,#f4f5fb,#eef0f9);border:1px solid rgba(90,92,240,.06)}
+.bubble.user{background:linear-gradient(135deg,var(--brand),var(--brand2));box-shadow:0 8px 18px -12px rgba(90,92,240,.9)}
+
+/* steps / approval / chips */
+.steps{background:linear-gradient(180deg,#fbfcff,#f6f7fe)}
+.step.active{color:var(--brand)}
+.approval{border-radius:14px;border-color:#d9dcfb;background:linear-gradient(180deg,#f7f8ff,#f2f3ff);box-shadow:var(--shadow-sm)}
+.chip{box-shadow:var(--shadow-sm);transition:all .18s}
+.chip:hover{transform:translateY(-1px);background:#f5f4ff}
+
+/* input bar */
+.agent-input{background:linear-gradient(180deg,rgba(255,255,255,.6),#fff);border-top:1px solid rgba(90,92,240,.1)}
+.agent-input input{border-radius:999px;background:#f5f6fc;padding-left:14px}
+.agent-input input:focus{background:#fff}
+.agent-input .btn.primary{border-radius:999px;padding-left:18px;padding-right:18px}
+.live{border-radius:999px;transition:all .2s}
+.live:hover{border-color:#c7cbf0}
+.live.on{background:linear-gradient(135deg,#fee2e2,#fff1f2);box-shadow:0 0 0 3px rgba(220,38,38,.12);animation:livePulse 1.6s ease-in-out infinite}
+@keyframes livePulse{50%{box-shadow:0 0 0 6px rgba(220,38,38,.08)}}
+
+/* launch button */
+.agent-launch{background:linear-gradient(135deg,#1e2138,#2b2450);box-shadow:0 12px 30px -8px rgba(28,32,51,.6);transition:transform .2s,box-shadow .2s}
+.agent-launch:hover{transform:translateY(-2px);box-shadow:0 18px 44px -10px rgba(28,32,51,.65)}
+.agent-launch .orb.mini{box-shadow:0 0 10px rgba(124,58,237,.9)}
+
+/* ── the orb: the face of the agent ──────────────────────────────────────── */
+.orb{
+  position:relative;isolation:isolate;
+  background:radial-gradient(circle at 32% 28%,#fff 0%,var(--a) 24%,var(--b) 82%);
+  box-shadow:
+    0 10px 24px -6px color-mix(in srgb,var(--b) 68%,transparent),
+    0 0 0 5px color-mix(in srgb,var(--b) 15%,transparent),
+    inset 0 2px 6px rgba(255,255,255,.55),
+    inset 0 -8px 16px rgba(0,0,0,.2);
+  transition:background .45s ease,box-shadow .45s ease,transform .3s ease;
+}
+.orb::after{
+  content:"";position:absolute;inset:-2px;border-radius:50%;z-index:1;pointer-events:none;
+  background:conic-gradient(from 0deg,transparent 0deg,rgba(255,255,255,.5) 40deg,transparent 95deg,transparent 250deg,rgba(255,255,255,.28) 300deg,transparent 360deg);
+  opacity:.32;mix-blend-mode:screen;animation:orbSpin 7s linear infinite;
+}
+@keyframes orbSpin{to{transform:rotate(360deg)}}
+.orb.mini::after{display:none}
+.orb .orb-ring{
+  position:absolute;inset:0;border-radius:50%;z-index:0;pointer-events:none;
+  border:2px solid color-mix(in srgb,var(--b) 55%,transparent);opacity:0;
+}
+.orb .orb-ring.r2{border-color:color-mix(in srgb,var(--b) 28%,transparent)}
+.orb.listening .orb-ring,.orb.speaking .orb-ring{animation:orbRipple 2.4s ease-out infinite}
+.orb.listening .orb-ring.r2,.orb.speaking .orb-ring.r2{animation-delay:1.2s}
+@keyframes orbRipple{0%{transform:scale(1);opacity:.55}70%{opacity:0}100%{transform:scale(1.55);opacity:0}}
+.orb .orb-wave{
+  position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;gap:3px;
+  opacity:0;transform:scale(.8);transition:opacity .25s,transform .25s;pointer-events:none;
+}
+.orb.speaking .orb-wave{opacity:1;transform:scale(1)}
+.orb .orb-wave i{display:block;width:3px;height:22%;border-radius:999px;background:rgba(255,255,255,.95);box-shadow:0 0 7px rgba(255,255,255,.7);transform-origin:center;animation:orbWave 1s ease-in-out infinite}
+.orb .orb-wave i:nth-child(1){animation-delay:-.9s}
+.orb .orb-wave i:nth-child(2){animation-delay:-.6s}
+.orb .orb-wave i:nth-child(3){animation-delay:-.3s}
+.orb .orb-wave i:nth-child(4){animation-delay:-.75s}
+.orb .orb-wave i:nth-child(5){animation-delay:-.45s}
+@keyframes orbWave{0%,100%{transform:scaleY(.45)}50%{transform:scaleY(2.4)}}
+
+/* accessibility */
+:focus-visible{outline:2px solid color-mix(in srgb,var(--brand) 60%,transparent);outline-offset:2px}
+
+/* respect reduced-motion */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
+}
