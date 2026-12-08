@@ -338,7 +338,7 @@ async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str,
         if effort:
             body["reasoning_effort"] = effort
     elif re.match(r"(gpt-5|gpt-6|o\d)", body["model"]):  # newer OpenAI model families: other parameter names, no temperature, optional reasoning level
-        body["max_completion_tokens"] = 500
+        body["max_completion_tokens"] = 1024
         if config.OPENAI_REASONING_EFFORT():
             body["reasoning_effort"] = config.OPENAI_REASONING_EFFORT()
     else:

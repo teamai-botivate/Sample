@@ -172,6 +172,8 @@ SQLite (data/sample.db)
 Persona = warm Indian office assistant, calls user "Sir", natural Hinglish, short replies, plain text (no markdown read aloud), never invents people/tasks/dates, works only via tools ("WORK WHILE YOU TALK" quick acknowledgment + tools in the same step), no past tense before a confirmed save, soft-delete wording ("can be undone").
 
 ### Model
+**Starting model (as handed over):** when this system was first given, `main` (`48d7fe0`) ran the agent on **`gpt-4o`** (fallback `gpt-4o-mini`, the code default). There was **no `LLM_PROVIDER` switch** at that time — it was added later on `Prabhat`. Keep this in mind as the original baseline.
+
 Provider is chosen by `LLM_PROVIDER` (`openai` default, or `groq`).
 - **OpenAI:** `OPENAI_MODEL=gpt-4o`, fallback `gpt-4o-mini` (a 400/404 "model" error falls back automatically). Newer families (`gpt-5*`, `gpt-6*`, `o*`) get `max_completion_tokens` + optional `reasoning_effort`; older get `temperature/max_tokens`.
 - **Groq (GPT-OSS):** `GROQ_MODEL=openai/gpt-oss-120b`, fallback `openai/gpt-oss-20b`, `reasoning_effort=low` for the fastest first words; body uses `max_completion_tokens` (1024) and no `temperature`.
@@ -308,3 +310,15 @@ docker compose up --build
 - Files: `app/config.py`, `app/agent.py`, `app/main.py`, `.env.example`, `render.yaml`, `CLAUDE.md`.
 - Why: Test whether Groq's GPT-OSS gives lower latency than OpenAI gpt-4o for the agent; keep OpenAI one env-flip away (`LLM_PROVIDER=openai`).
 - Verified: `python -m compileall app` passes. Full unittest suite not run locally (global Python lacks `httpx`); install `requirements.txt` first. To verify on Render: set `GROQ_API_KEY`, deploy branch `Prabhat`, check `/api/status` shows `"provider":"groq","model":"openai/gpt-oss-120b"`, then watch the `agent turn: first words after …` log line.
+
+### 2026-12-09 — Remember the original/starting model on `main`
+- What: Recorded (for our memory) that **when the system was first handed over, `main` (`48d7fe0`) ran the agent on `gpt-4o` with fallback `gpt-4o-mini`** (code default `OPENAI_MODEL=gpt-4o`); no `LLM_PROVIDER` switch existed then.
+- Files: `CLAUDE.md` (this §14 entry + a one-line note at the top of §7 "Model").
+- Why: Sir asked to keep it written down so we remember which model the system originally used.
+- Verified: `git show main:app/config.py` → `OPENAI_MODEL = lambda: env("OPENAI_MODEL", "gpt-4o")`, `OPENAI_FALLBACK_MODEL = lambda: env("OPENAI_FALLBACK_MODEL", "gpt-4o-mini")`.
+
+### 2026-12-09 — Raise newer-OpenAI `max_completion_tokens` 500→1024 (branch `Prabhat`)
+- What: In `_openai_once`, the newer-OpenAI-family branch (`gpt-5*|gpt-6*|o*`) now sets `max_completion_tokens = 1024` (was 500) so `gpt-5.4-mini` (used with `OPENAI_REASONING_EFFORT=none`) does not clip multi-task tool-call JSON / longer replies. Groq branch (1024) and classic branch (`temperature/max_tokens`) unchanged.
+- Files: `app/agent.py`, `CLAUDE.md`.
+- Why: Switching the OpenAI chat model to `gpt-5.4-mini`; 500 shared-budget tokens were tight for reasoning + multi-task arguments.
+- Verified: `python -m compileall app` passes. No behavior change for `gpt-4o`/`gpt-4o-mini` (they use the classic branch). Live check after Render env set (`LLM_PROVIDER=openai`, `OPENAI_MODEL=gpt-5.4-mini`, `OPENAI_REASONING_EFFORT=none`) via `/api/status`.
