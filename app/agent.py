@@ -312,7 +312,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
 
 async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]], on_delta: Callable[[str], None] | None = None) -> dict[str, Any]:
     """The fast model first; if OpenAI does not know it (renamed / switched off) the fallback model answers instead, so the agent never goes silent."""
-    primary, fallback = config.OPENAI_MODEL(), config.OPENAI_FALLBACK_MODEL()
+    primary, fallback = config.llm_model(), config.llm_fallback_model()
     try:
         return await _openai_once(messages, tool_defs, on_delta, primary)
     except LLMError as err:
@@ -323,14 +323,21 @@ async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, A
 
 async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]], on_delta: Callable[[str], None] | None, model: str) -> dict[str, Any]:
     """Calls the model with streaming on: the words reach on_delta while they are still being written (so speech can start early)."""
-    key = config.OPENAI_API_KEY()
+    key = config.ai_key()
     if not key:
         raise LLMError("key_missing", "The AI key is not set on this server.")
     body = {
         "model": model, "messages": messages, "tools": tool_defs, "tool_choice": "auto",
         "stream": True,
     }
-    if re.match(r"(gpt-5|gpt-6|o\d)", body["model"]):  # newer model families: other parameter names, no temperature, optional reasoning level
+    if config.LLM_PROVIDER() == "groq":
+        # Groq GPT-OSS: OpenAI-compatible, uses max_completion_tokens + reasoning_effort (no temperature for reasoning models).
+        # "low" effort keeps the first words fast; the budget covers reasoning tokens plus a short spoken reply.
+        body["max_completion_tokens"] = 1024
+        effort = config.GROQ_REASONING_EFFORT()
+        if effort:
+            body["reasoning_effort"] = effort
+    elif re.match(r"(gpt-5|gpt-6|o\d)", body["model"]):  # newer OpenAI model families: other parameter names, no temperature, optional reasoning level
         body["max_completion_tokens"] = 500
         if config.OPENAI_REASONING_EFFORT():
             body["reasoning_effort"] = config.OPENAI_REASONING_EFFORT()
@@ -340,7 +347,7 @@ async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str,
     calls: dict[int, dict[str, Any]] = {}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15)) as client:
-            async with client.stream("POST", f"{config.OPENAI_BASE_URL()}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"}) as resp:
+            async with client.stream("POST", f"{config.llm_base_url()}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"}) as resp:
                 if resp.status_code == 401:
                     raise LLMError("auth", "The AI key of this server is not valid.")
                 if resp.status_code == 429:

@@ -78,8 +78,8 @@ def healthz() -> dict[str, bool]:
 @app.get("/api/status")
 def status(request: Request) -> dict[str, Any]:
     return {
-        "ai": bool(config.OPENAI_API_KEY()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
-        "model": config.OPENAI_MODEL(), "today": config.today_ist(), "admin": config.ADMIN_NAME,
+        "ai": bool(config.ai_key()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
+        "provider": config.LLM_PROVIDER(), "model": config.llm_model(), "today": config.today_ist(), "admin": config.ADMIN_NAME,
         "voice": "sarvam" if sarvam.available() else "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
     }
 
@@ -256,7 +256,7 @@ async def agent_message(request: Request, session: agent.Session = Depends(sessi
             finally:
                 ended["v"] = True
                 queue.put_nowait({"type": "done"})
-                print(f"agent turn: first words after {marks.get('first_say', -1):.1f}s, finished after {time.time() - t0:.1f}s (model {config.OPENAI_MODEL()})", flush=True)
+                print(f"agent turn: first words after {marks.get('first_say', -1):.1f}s, finished after {time.time() - t0:.1f}s (provider {config.LLM_PROVIDER()}, model {config.llm_model()})", flush=True)
 
     task = asyncio.create_task(worker())
 
