@@ -556,30 +556,53 @@
   }
   const player = new Audio();
   const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+  // a ~20 ms fade in/out on each clip removes the click ("karkar") at clip joins (Sarvam returns each line as its own clip)
+  const FADE_MS = 20, fade = { inRAF: 0, outRAF: 0, endTimer: 0 };
+  function fadeIn(el) {
+    try {
+      cancelAnimationFrame(fade.inRAF); cancelAnimationFrame(fade.outRAF); clearTimeout(fade.endTimer);
+      const t0 = performance.now(); el.volume = 0;
+      const step = () => { const k = Math.min(1, (performance.now() - t0) / FADE_MS); el.volume = k; if (k < 1) fade.inRAF = requestAnimationFrame(step); };
+      fade.inRAF = requestAnimationFrame(step);
+    } catch {}
+  }
+  function fadeOut(el) {
+    try {
+      cancelAnimationFrame(fade.inRAF);
+      const t0 = performance.now(), v0 = el.volume || 1;
+      const step = () => { const k = Math.min(1, (performance.now() - t0) / FADE_MS); el.volume = Math.max(0, v0 * (1 - k)); if (k < 1) fade.outRAF = requestAnimationFrame(step); };
+      fade.outRAF = requestAnimationFrame(step);
+    } catch {}
+  }
+  function planEndFade(el) { try { clearTimeout(fade.endTimer); const d = el.duration; if (isFinite(d) && d > 0.2) fade.endTimer = setTimeout(() => fadeOut(el), Math.max(0, d * 1000 - FADE_MS - 10)); } catch {} }
+  const resetVol = () => { try { clearTimeout(fade.endTimer); player.volume = 1; } catch {} };
   function unlockAudio() { try { player.src = SILENT; player.play().catch(() => {}); } catch {} } // inside a tap: later play() calls are then allowed on phones
   function playBlob(blob, text) {
     return new Promise((res) => {
       audioDone = res; audio = player;
       const url = URL.createObjectURL(blob);
-      const done = () => { URL.revokeObjectURL(url); res(); };
+      const done = () => { resetVol(); URL.revokeObjectURL(url); res(); };
       player.onended = player.onerror = done;
+      player.onloadedmetadata = () => planEndFade(player);
       player.src = url;
-      player.play().catch(() => { URL.revokeObjectURL(url); browserSpeak(text || "").then(res); });
+      fadeIn(player);
+      player.play().catch(() => { resetVol(); URL.revokeObjectURL(url); browserSpeak(text || "").then(res); });
     });
   }
   function playStream(url) { // true = it played (or was stopped), false = it failed before any sound
     return new Promise((res) => {
       audioDone = () => res(true); audio = player;
       let started = false;
-      player.onplaying = () => { started = true; };
-      player.onended = () => res(true);
+      player.onplaying = () => { started = true; planEndFade(player); };
+      player.onended = () => { resetVol(); res(true); };
       player.onerror = () => res(started);
       player.src = url;
-      player.play().catch(() => res(false));
+      fadeIn(player);
+      player.play().catch(() => { resetVol(); res(false); });
     });
   }
   function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; const mv = speechSynthesis.getVoices().find((v) => /^(hi|en-IN)/i.test(v.lang) && /(male|hemant|ravi|prabhat|rishi)/i.test(v.name) && !/female/i.test(v.name)); if (mv) u.voice = mv; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
-  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); try { player.removeAttribute("src"); player.load(); } catch {} window.speechSynthesis?.cancel(); refreshOrb(); }
+  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); try { player.removeAttribute("src"); player.load(); } catch {} resetVol(); window.speechSynthesis?.cancel(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;

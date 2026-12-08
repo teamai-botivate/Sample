@@ -386,12 +386,41 @@ def speakable(text: str) -> str:
 
 
 _tts_cache: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()  # repeated short lines ("Ji sir.", greetings) are made once
+_translit_cache: "OrderedDict[str, str]" = OrderedDict()  # Roman Hinglish -> Devanagari, cached
+
+
+async def _devanagari(text: str) -> str:
+    """The Hindi voice reads Devanagari far better than Roman Hinglish, so transliterate for the voice only (the screen keeps
+    the Roman text). Cached; returns the input unchanged on any failure, when disabled, or when there is no Latin text."""
+    if not config.TTS_TRANSLITERATE() or not re.search(r"[A-Za-z]", text):
+        return text
+    if text in _translit_cache:
+        return _translit_cache[text]
+    payload = {"input": text, "source_language_code": "en-IN", "target_language_code": "hi-IN"}
+    for key in sarvam.ordered():
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                r = await client.post(config.SARVAM_TRANSLITERATE_URL(), headers={"api-subscription-key": key}, json=payload)
+            if r.status_code == 200:
+                out = str((r.json() or {}).get("transliterated_text") or "").strip()
+                if out:
+                    _translit_cache[text] = out
+                    while len(_translit_cache) > 500:
+                        _translit_cache.popitem(last=False)
+                    return out
+                return text
+            if r.status_code in (401, 402, 403, 429):
+                sarvam.mark_bad(key)  # no credit / rate limit / invalid: use the next key
+        except (httpx.HTTPError, ValueError, KeyError):
+            continue
+    return text
 
 
 async def _sarvam_tts(text: str) -> bytes | None:
     """Indian-language voice (Sarvam Bulbul): Hindi, English and Hinglish with an Indian accent. Tries the keys of the pool in turn."""
+    spoken = await _devanagari(text)
     for key in sarvam.ordered():
-        payload = {"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
+        payload = {"text": spoken, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
                    "speech_sample_rate": 24000, "temperature": config.SARVAM_TEMPERATURE()}
         try:
             async with httpx.AsyncClient(timeout=30) as client:
@@ -477,11 +506,12 @@ async def tts_stream(request: Request, text: str = "") -> Response:
     if text in _tts_cache:
         data, kind = _tts_cache[text]
         return Response(data, media_type=kind)
+    spoken = await _devanagari(text)
     for key in sarvam.ordered():
         client = httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10))
         try:
             req = client.build_request("POST", config.SARVAM_URL() + "/stream", headers={"api-subscription-key": key},
-                                       json={"text": text, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(),
+                                       json={"text": spoken, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(),
                                              "speaker": config.SARVAM_SPEAKER(), "speech_sample_rate": 24000, "output_audio_codec": "mp3",
                                              "temperature": config.SARVAM_TEMPERATURE()})
             resp = await client.send(req, stream=True)

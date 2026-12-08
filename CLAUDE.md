@@ -329,3 +329,14 @@ docker compose up --build
 - Why: Sir wanted the whole UI nicer and the "gola" (orb) to feel like a real, alive agent that is both working and talking.
 - Verified: CSS braces balanced (414/414), orb markup present, no `#orb` innerHTML anywhere in `app.js` (children stay). Visual check on Render branch `Prabhat` (commit `c59ae3e`).
 - TTS note (diagnosis only, not changed): primary voice is Sarvam Bulbul v3 (`hi-IN`, `shubh`); when all Sarvam keys fail (401/402/403/429 = no credit/rate) `_tts_full` silently falls back to OpenAI `tts-1`/`onyx` (English voice), which mispronounces Hindi ("chalan"→"chlan", "nikalta"→"niklta"). `sarvam.available()` only checks keys exist, so `/api/status` still says "sarvam". Fix = top-up Sarvam key(s); optional env-only fallback improvement = `OPENAI_TTS_MODEL=gpt-4o-mini-tts`.
+
+### 2026-12-09 — Steadier + clearer voice: no comma-split, fragment merge, clip fades, Devanagari for TTS (branch `Prabhat`)
+- What:
+  - `SentenceStream` ab pehla tukda comma pe nahi todta, aur <24-char sentences ko hold karke agle ke saath merge karta hai — ek reply me kam, lambe clips bante hain (tiny-clip pitch jumps fix).
+  - `/api/tts` (full) + `/api/tts/stream` ab Sarvam ko bhejne se pehle Roman Hinglish -> Devanagari transliterate karte hain (`_devanagari`, Sarvam `/transliterate`, cached), taaki "chalan"/"nikalta" sahi bole; screen pe text Roman hi rehta hai. Fail/timeout/disabled pe original text pe fallback.
+  - `static/app.js`: har clip pe ~20 ms fade-in/out (clip joins ka click/"karkar" khatam).
+- Files: `app/agent.py`, `app/main.py`, `app/config.py`, `static/app.js`, `CLAUDE.md`.
+- Env: `TTS_TRANSLITERATE` (default `1`; `0` = off), `SARVAM_TRANSLITERATE_URL` (default `https://api.sarvam.ai/transliterate`).
+- Why: Sir ko "karkar" + high/low pitch sunaai de raha tha, jabki Sarvam keys 200 de rahi thi. Root cause: reply bahut chhote clips me toot rahi thi (comma-split) aur Sarvam Roman Hinglish padh raha tha — API/format problem nahi (verified full=WAV 24k, stream=MP3 44.1k, live endpoints 200).
+- Verified: `python -m compileall app` OK; `node --check static/app.js` OK; SentenceStream unit-check (comma not split, short merged, flush OK); Sarvam `/transliterate` proper Devanagari deta hai ("GST chalan nikalta hu" -> जीएसटी चालान निकलता हु).
+- Tradeoff: pehle words first *sentence* pe start hote hain (first comma pe nahi) aur transliteration ek chhota extra round-trip jodta hai; multi-sentence replies me 2+ clips rehte hain. Pure-English replies odd lagein to `TTS_TRANSLITERATE=0`.

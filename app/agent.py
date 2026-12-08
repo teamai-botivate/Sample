@@ -391,30 +391,26 @@ openai_llm.streams = True  # type: ignore[attr-defined]
 
 
 class SentenceStream:
-    """Cuts the streamed words into whole sentences (a sentence ends at . ! ? or the Hindi danda followed by a space)."""
+    """Cuts the streamed words into whole sentences (a sentence ends at . ! ? or the Hindi danda followed by a space).
+
+    A sentence is never split at a comma any more (that made the voice start on a half sentence and jump in pitch between
+    tiny clips), and a very short sentence is held and merged with the next one so we do not speak fragments as separate clips.
+    """
+
+    MIN_PART = 24  # shorter sentences wait and merge with the next one (fewer clips -> steadier pitch, no joins/click)
 
     def __init__(self) -> None:
         self.buf = ""
-        self.carry = ""  # a list number like "1." waits for its text
-        self.first = True  # the first piece of a reply may stop at a comma, so the voice can start sooner
+        self.carry = ""    # a list number like "1." waits for its text
+        self.pending = ""  # a short sentence waiting to be merged with the next one
 
     def feed(self, piece: str) -> list[str]:
         self.buf += piece
         out: list[str] = []
         while True:
             m = re.search(r"[.!?।]+(\s+)|\n+", self.buf)
-            if self.first:
-                c = re.search(r"[,;:](\s+)", self.buf)
-                if c and c.start() >= 5 and (not m or c.start() < m.start()):
-                    self.first = False
-                    head = self.buf[: c.start() + 1].strip()
-                    self.buf = self.buf[c.end():]
-                    if head:
-                        out.append(head)
-                    continue
             if not m:
-                return out
-            self.first = False
+                break
             sentence = self.buf[: m.start() + len(m.group(0))].strip()
             newline = "\n" in m.group(0)
             self.buf = self.buf[m.end():]
@@ -425,10 +421,23 @@ class SentenceStream:
             self.carry = ""
             if sentence:
                 out.append(sentence + ("\n" if newline else ""))  # a trailing newline tells the screen to start a new line
+        return self._merge(out)
+
+    def _merge(self, out: list[str]) -> list[str]:
+        merged: list[str] = []
+        for s in out:
+            if self.pending:
+                s = (self.pending + " " + s).strip()
+                self.pending = ""
+            if len(s.strip()) < self.MIN_PART:
+                self.pending = s
+            else:
+                merged.append(s)
+        return merged
 
     def flush(self) -> list[str]:
-        rest, self.buf = (self.carry + self.buf).strip(), ""
-        self.carry = ""
+        rest = (self.pending + " " + self.carry + self.buf).strip()
+        self.pending = self.carry = self.buf = ""
         return [rest] if rest else []
 
 

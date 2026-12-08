@@ -103,3 +103,6 @@ SARVAM_TEMPERATURE = lambda: min(1.0, max(0.01, float(env("SARVAM_TEMPERATURE", 
 SARVAM_MODEL = lambda: env("SARVAM_MODEL", "bulbul:v3")                      # noqa: E731
 SARVAM_URL = lambda: env("SARVAM_URL", "https://api.sarvam.ai/text-to-speech")  # noqa: E731
 SARVAM_STT_URL = lambda: env("SARVAM_STT_URL", "wss://api.sarvam.ai/speech-to-text-realtime/ws")  # noqa: E731
+SARVAM_TRANSLITERATE_URL = lambda: env("SARVAM_TRANSLITERATE_URL", "https://api.sarvam.ai/transliterate")  # noqa: E731
+# Roman Hinglish -> Devanagari for the Hindi voice only (the screen keeps the Roman text). Default on; set 0 to disable.
+TTS_TRANSLITERATE = lambda: env("TTS_TRANSLITERATE", "1").strip().lower() not in ("0", "false", "no", "off")  # noqa: E731
