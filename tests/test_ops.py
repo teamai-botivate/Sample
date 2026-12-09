@@ -441,3 +441,24 @@ class LostConfirmTests(MultiTaskAndTroubleTests):
 
     def test_devanagari_assent_is_not_counted_too_long(self):
         self.assertTrue(len("हाँ कर दो, बेहतर रहेगा।".split()) <= 8)
+
+
+class ClaudeAdapterTests(unittest.TestCase):
+    def test_openai_messages_become_alternating_claude_turns(self):
+        from app import anthropic_llm
+        msgs = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "prepare_tasks", "arguments": "{\"tasks\": []}"}}]},
+                {"role": "tool", "tool_call_id": "t1", "content": "{\"ok\": true}"}, {"role": "user", "content": "haan"}]
+        tools_ = [{"type": "function", "function": {"name": "prepare_tasks", "description": "d", "parameters": {"type": "object", "properties": {}}}}]
+        system, turns, ct = anthropic_llm.to_claude(msgs, tools_)
+        self.assertEqual(system, "SYS")
+        self.assertEqual([t["role"] for t in turns], ["user", "assistant", "user"])
+        self.assertEqual(turns[1]["content"][0]["type"], "tool_use")
+        self.assertEqual([b["type"] for b in turns[2]["content"]], ["tool_result", "text"])
+        self.assertEqual(ct[0]["input_schema"]["type"], "object")
+
+    def test_self_talk_is_never_spoken(self):
+        from app import anthropic_llm
+        t = "The user gave only a date, not which Roshan. I should ask again for the person. Sir, kaun sa Roshan, Jain ya Kumar?"
+        self.assertEqual(anthropic_llm.drop_narration(t), "Sir, kaun sa Roshan, Jain ya Kumar?")
+        self.assertEqual(anthropic_llm.drop_narration("Done sir, Roshan Kumar ko task assign ho gaya (T-0079)."), "Done sir, Roshan Kumar ko task assign ho gaya (T-0079).")

@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
-from . import config, db, ops, tools
+from . import anthropic_llm, config, db, ops, tools
 
 Emit = Callable[[dict[str, Any]], None]
 Llm = Callable[[list[dict[str, Any]], list[dict[str, Any]]], Awaitable[dict[str, Any]]]
@@ -352,6 +352,11 @@ async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str,
     key = config.ai_key()
     if not key:
         raise LLMError("key_missing", "The AI key is not set on this server.")
+    if config.LLM_PROVIDER() == "anthropic":  # Claude: its own request/stream format, translated in anthropic_llm.py
+        try:
+            return await anthropic_llm.claude_once(_llm_client(), messages, tool_defs, on_delta, model)
+        except anthropic_llm.ClaudeError as err:
+            raise LLMError(err.kind, err.message)
     body = {
         "model": model, "messages": messages, "tools": tool_defs, "tool_choice": "auto",
         "stream": True,

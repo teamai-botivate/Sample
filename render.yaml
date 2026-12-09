@@ -16,6 +16,10 @@ services:
         sync: false
       - key: ELEVENLABS_VOICE_ID
         sync: false
-      # Chat model on OpenAI (model comes from the Render dashboard OPENAI_MODEL; code default gpt-4o). Groq is optional: set LLM_PROVIDER=groq + GROQ_API_KEY.
+      # Chat model: Claude (Anthropic). Set ANTHROPIC_API_KEY in the Render dashboard (never in git).
       - key: LLM_PROVIDER
-        value: openai
+        value: anthropic
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ANTHROPIC_MODEL
+        value: claude-sonnet-5-5
