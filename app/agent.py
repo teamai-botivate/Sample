@@ -53,6 +53,8 @@ class Session:
     suggested_turn: int = -99  # the turn in which that date was offered (it is only valid for the next two turns)
     date_turns: list[int] = field(default_factory=list)  # turns in which the user said a day / date (kept until the request is finished)
     date_floor: int = 0  # dates said at or before this turn belong to an earlier, finished request
+    last_items: list[dict[str, Any]] = field(default_factory=list)  # the tasks of the latest prepare_tasks call (so a lost confirm can be rebuilt)
+    last_items_turn: int = -99
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -575,6 +577,7 @@ def _finish_request(session: "Session") -> None:
     session.date_floor = session.turn  # what the user said before now belonged to the task that is finished or dropped
     session.date_turns = []
     session.suggested_date = session.suggested_for = None
+    session.last_items, session.last_items_turn = [], -99
 
 
 def _has_date_words(text: str) -> bool:
@@ -754,6 +757,7 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         items = [i for i in (args.get("tasks") if isinstance(args.get("tasks"), list) else []) if isinstance(i, dict)][:6]
         if not items:
             return {"ok": False, "error": "give a tasks list like [{employee, title, due_date}]"}
+        session.last_items, session.last_items_turn = [dict(i) for i in items], session.turn
         _step(emit, sid, "Preparing the tasks", "active")
         session.change = None
         session.change_turn = None
@@ -786,7 +790,11 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
             title_ok = _title_is_clear(it.get("title"), m["name"])
             existing = None
             chosen_date: str | None = None
-            if user_gave_date:
+            accepted = bool(session.suggested_date and session.suggested_for == m["id"] and session.turn - session.suggested_turn <= 2
+                            and len(_last_user_text(session).split()) <= 8 and _is_assent_or_next(_last_user_text(session)))
+            if accepted:
+                chosen_date = session.suggested_date  # user accepted the next-free date the agent offered ("haan kar do / dusre din")
+            elif user_gave_date:
                 chosen_date = it.get("due_date")  # validate_task judges the format/blocking below
             else:
                 existing = next((p for p in old_pending if p["draft"]["employee_id"] == m["id"]), None)
@@ -1097,6 +1105,18 @@ def language_of(text: str) -> str:
     return "hi" if re.search(r"[ऀ-ॿ]", text) else "en"
 
 
+_CONFIRM_ASK = re.compile(r"(theek hai sir|thik hai sir|confirm kar|confirm kijiye|bana du|kar du|de du|assign kar (du|raha)|ठीक है सर|कर दूँ|कर दूं|बना दूँ|बना दूं)", re.I)
+
+
+def _rebuild_lost(conn: sqlite3.Connection, session: Session, emit: Emit, n: int) -> bool:
+    """The agent asked "theek hai sir?" (or tried to confirm) but nothing was ever prepared: the details are still known, so the server
+    prepares the card itself instead of making the user repeat everything. The user still has to say yes to the card."""
+    if session.pending or not session.last_items or session.turn - session.last_items_turn > 6:
+        return False
+    res = execute_tool(conn, session, "prepare_tasks", {"tasks": session.last_items}, emit, n)
+    return bool(res.get("ok") and session.pending)
+
+
 def begin_user_turn(session: Session, text: str) -> str:
     """Start of every user turn (typed, classic voice or Gemini Live): count the turn, remember a spoken date, record the user's words.
     Returns the per-turn date-discipline note ("" when a date is already known)."""
@@ -1151,6 +1171,9 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                 said = (msg.get("content") or "").strip()
                 if said and not streamed["any"]:
                     emit({"type": "say", "text": said, "lang": language_of(said)})
+                if said and _CONFIRM_ASK.search(said) and not session.pending and not session.cancel:
+                    n += 1
+                    _rebuild_lost(conn, session, emit, n)  # it asked for the OK without preparing: the card appears now, so the user's "haan" works
                 return
             _step(emit, "understand", "Understanding your request", "done")
             said_first = (msg.get("content") or "").strip()
@@ -1178,6 +1201,9 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                     failures += 1
                     last_error = f"{fn.get('name', '')}: {result.get('error', '')}"
                 session.messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(result, default=str)[:3000]})
+            if session.lost_now and _rebuild_lost(conn, session, emit, n):
+                session.lost_now = False
+                session.recap_now = True  # the card is ready now: read it out and ask once
             if session.lost_now:
                 session.lost_now = False
                 said = "Sir, abhi mere paas koi task taiyar nahi hai. Kisko, kaun sa task aur kab tak, ek baar bata dijiye."
