@@ -347,3 +347,13 @@ docker compose up --build
 - Why: Sir still sometimes heard a female "robot" voice that read the Roman Hinglish as English ("chalan"/"chalana", high/low pitch). That was the OS `speechSynthesis` fallback, not Sarvam; the live deploy was already on `89089ac` with Devanagari transliteration. Turning it off makes the voice consistent (Sarvam only).
 - Verified: `node --check static/app.js` OK; no `browserSpeak`/`speechSynthesis.speak` references remain.
 - Note: if the server voice is ever briefly unavailable the line is silent instead of the wrong voice. Hard-refresh (Ctrl+Shift+R) needed to clear the cached old `app.js`.
+
+### 2026-12-09 — No more auto "kal": ask for the date/title instead of guessing (branch `Prabhat`)
+- What:
+  - `prepare_tasks` ka `due_date` ab schema me **required nahi** (sirf `employee`/`title` required) — model ko date invent karne ki majboori khatam.
+  - Naya server guard `_has_date_words()`: agar user ke apne shabdon me koi din/date nahi (kal/parso/aaj/weekday/month/11 tareekh/11 ko/14-12/2026-12-14), to model ka bheja hua `due_date` **reject** hota hai aur `need_info` problem banti hai (`ask 'kab tak?'`). Pehle se koi pending draft us person ka ho to uski **purani date** rakhi jaati hai (dobara guess nahi).
+  - Naya guard `_title_is_clear()`: "ye task", "kaam", "de do", khaali, ya sirf employee ka naam (Roshan / Roshan Kumar) jaisa title **clear nahi** maana jaata hai → draft nahi banta, `need_info` problem banti hai taaki agent puche "kaam kya hai?".
+  - Prompt: rule 2 update (date sirf tab jab user bole; warna bina date `prepare_tasks` + "kab tak?") aur naya **rule 2b** — doubt ho to natural, ONE short sawaal poochho, title ka apna suggestion offer kar sakte ho ("Title \"X\" rakh du?"). Rule 3 ka example "kal" hata ke "Thursday" kiya (bias khatam).
+- Files: `app/agent.py`, `CLAUDE.md`.
+- Why: User sirf "Roshan Kumar ko ye task de do" bolta tha to agent chup-chaap **kal (tomorrow)** maan leta tha. Root cause guess nahi server nahi tha — `due_date` required + prompt ke "Roshan ... kal" examples model ko guess karne pe dhakel rahe the. Ab date/title clear na ho to agent khud poochhta hai.
+- Verified: `python -m compileall app` OK; `_has_date_words` (10 cases) aur `_title_is_clear` (7 cases, employee ke saath) sahi; in-memory seeded DB pe `prepare_tasks` integration — (1) unclear title+invented date → blocked `need_info`, koi draft nahi; (2) clear title + user ne "kal" bola → draft bana due `Thu, 10 Dec`; (3) clear title par date nahi boli → invented date reject; (4) turn-1 draft ke baad bina date re-prepare → purani date `2026-12-10` retain. (`httpx` local global Python me nahi tha, isliye stub karke helpers/execute_tool chalaye; full unittest suite nahi chalayi.)

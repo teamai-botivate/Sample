@@ -131,12 +131,12 @@ TOOLS: list[dict[str, Any]] = [
                                 "employee": {"type": "string", "description": "the name as the user said it (Roman letters)"},
                                 "title": {"type": "string"},
                                 "description": {"type": "string"},
-                                "due_date": {"type": "string", "description": "YYYY-MM-DD"},
-                                "when": {"type": "string", "description": "the date words exactly as the user said them for THIS person (kal, parso, 11 December, Friday). Always give it."},
+                                "due_date": {"type": "string", "description": "YYYY-MM-DD. OMIT this when the user did not say a day: never guess kal/tomorrow."},
+                                "when": {"type": "string", "description": "the date words exactly as the user said them for THIS person (kal, parso, 11 December, Friday). Give it only for date words the user actually said; never invent one."},
                                 "due_time": {"type": "string", "description": "HH:MM, default 09:00"},
                                 "frequency": {"type": "string", "enum": list(tools.FREQUENCIES)},
                             },
-                            "required": ["employee", "title", "due_date"],
+                            "required": ["employee", "title"],
                         },
                     },
                 },
@@ -289,8 +289,9 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ko GST ka task, kal ke liye.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
         "0b. Assign tasks ONLY with prepare_tasks (it fills the form for the user to watch). Never recap a task or ask 'confirm' unless prepare_tasks returned ok in this same turn.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
-        "2. A due date is needed. If it is missing, ask for it. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
-        "3. When you have employee, title and date, call prepare_tasks, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, kal tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
+        "2. A due date is needed only when the user actually said one. If the user did NOT give a day, do NOT put a due_date and do NOT assume 'kal' or tomorrow: call prepare_tasks WITHOUT a date, then ask one short 'kab tak?'. Never invent a date. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
+        "2b. BE CONVERSATIONAL, ASK WHEN IN DOUBT: whenever the work (title) is unclear (the user says 'ye task', 'kaam', 'wo wala', or you are not sure what the work is), do NOT invent a title. Ask one short natural question, and if you have a guess you may offer it: 'Sir, ye kaam kya hai?' or 'Title \"Vendor se quotation\" rakh du ya kuch aur?'. If the day is unclear, ask 'kab tak?'. Ask only what is really missing, in ONE short sentence like a human, never a checklist of questions.\n"
+        "3. When you have employee, title and date, call prepare_tasks, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, Thursday tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
         "3c. To assign tasks ALWAYS use prepare_tasks directly with the names as spoken (all tasks of the message in one call): it finds the employees and checks leave and holidays itself. Do not call find_employee or check_availability before it. Use find_employee only for questions about people.\n"
         "3a. SEVERAL TASKS in one message ('Roshan ko GST aur Ashok ko quotation'): call prepare_tasks ONCE with a list of ALL the tasks, then give ONE recap of all of them and ask once. If the user corrects one task or adds a detail, call prepare_tasks again with that person's task only (it replaces the older draft of that person; never leave two drafts for the same task). After the user's yes call confirm_task ONCE: it creates all waiting tasks. Never say that a task is created before confirm_task returned ok.\n"
         "3d. Never assign a task to the user himself (Satyendra / Admin) unless he clearly says so ('mujhe', 'mere liye', 'Satyendra ko'). If a name is ambiguous or unknown, ASK which person; never fill in someone else. When you call confirm_task list exactly the employees from your last recap.\n"
@@ -517,6 +518,46 @@ def _resolve_when(when: Any, today: str) -> str | None:
     return None
 
 
+def _last_user_text(session: "Session") -> str:
+    """The latest thing the user actually typed/said this conversation."""
+    for m in reversed(session.messages):
+        if m.get("role") == "user":
+            return str(m.get("content") or "")
+    return ""
+
+
+_MONTHS = ("january|february|march|april|may|june|july|august|september|october|november|december|"
+           "jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec")
+_WEEKDAYS = ("monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+             "somvar|somwar|mangalvar|mangalwar|budhvar|budhwar|guruvar|guruwar|"
+             "shukravar|shukrawar|shanivar|shaniwar|ravivar|raviwar|"
+             "mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun")
+
+
+def _has_date_words(text: str) -> bool:
+    """True only when the user's OWN words contain a day reference (kal/parso/aaj, a weekday, a month, a date).
+    This stops a date the user never said (e.g. 'kal') from being invented and shown as a draft."""
+    t = str(text or "").lower()
+    if not t.strip():
+        return False
+    for pattern, _days in _REL_DAYS:
+        if re.search(pattern, t):
+            return True
+    if re.search(r"\b(" + _WEEKDAYS + r")\b", t):
+        return True
+    if re.search(r"\b(" + _MONTHS + r")\b", t):
+        return True
+    if re.search(r"\d{4}-\d{1,2}-\d{1,2}", t):                    # 2026-12-14
+        return True
+    if re.search(r"\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?", t):         # 14/12, 14-12-2026
+        return True
+    if re.search(r"\b(tareekh|tarikh|taareekh)\b", t):            # 11 tareekh
+        return True
+    if re.search(r"\b\d{1,2}\s*ko\b", t):                         # 11 ko
+        return True
+    return False
+
+
 def _clean_text(text: Any) -> str:
     """A title or description is a clean line: no quote marks, no apology or leftover bracket from speech ('sorry', 'matlab')."""
     t = re.sub(r"[\"“”‘’]", "", str(text))
@@ -527,6 +568,27 @@ def _clean_text(text: Any) -> str:
 
 def _title_words(title: str) -> set[str]:
     return {w for w in re.findall(r"\w+", title.lower()) if w not in _TITLE_SKIP and len(w) > 2}
+
+
+_TITLE_UNCLEAR = {
+    "task", "kaam", "kam", "kaamkaj", "work", "ye", "yeh", "wo", "woh", "wahi", "same", "usko", "isko",
+    "this", "that", "it", "kuch", "something", "anything", "de", "le", "dena", "lena", "kar", "karo", "kro",
+    "diya", "liya", "dena", "hai", "tha", "hoga",
+}
+
+
+def _title_is_clear(title: Any, employee: str = "") -> bool:
+    """A title must say WHAT the work is. 'ye task', 'kaam', a bare employee name or nothing is not a title the agent may guess."""
+    t = re.sub(r"\s{2,}", " ", str(title or "")).strip(" .,-'\"“”‘’").lower()
+    if len(t) < 3:
+        return False
+    words = [w for w in re.findall(r"\w+", t) if w not in _TITLE_SKIP]
+    if not words or all(w in _TITLE_UNCLEAR for w in words):
+        return False
+    ewords = {w for w in re.findall(r"\w+", str(employee or "").lower()) if w not in _TITLE_SKIP}
+    if ewords and set(words) <= ewords:  # the "title" is just the person's name
+        return False
+    return True
 
 
 def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: dict[str, Any], emit: Emit, n: int) -> dict[str, Any]:
@@ -637,6 +699,7 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         this_call: list[dict[str, Any]] = []  # drafts made by THIS call (a new call for a person replaces that person's older draft)
         old_pending = list(session.pending)
         today = config.today_ist()
+        user_gave_date = _has_date_words(_last_user_text(session))
         for it in items:
             rel = _resolve_when(it.get("when"), today)
             if rel:
@@ -657,6 +720,25 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
                 problems.append({"employee": who, "status": "not_requested",
                                  "note": "that is the logged-in user himself, he did not ask for a task for himself. Ask who he means."})
                 continue
+            if not user_gave_date:  # the user never said a day: reject an invented "kal"/tomorrow instead of showing it
+                existing = next((p for p in old_pending if p["draft"]["employee_id"] == m["id"]), None)
+            else:
+                existing = None
+            need_title = not _title_is_clear(it.get("title"), m["name"])
+            need_date = (not user_gave_date) and existing is None
+            if need_title or need_date:
+                if need_title and need_date:
+                    note = ("the work (title) and the day are both unclear: ask ONE short natural line what the work is and "
+                            "'kab tak?' (you may offer a title you think fits and let the user confirm). Never guess a title or kal/tomorrow.")
+                elif need_title:
+                    note = ("the work (title) is unclear: ask ONE short natural line what the work is ('Sir, kaam kya hai?'); "
+                            "you may offer the title you think fits and let the user confirm. Never invent a title.")
+                else:
+                    note = "the user did not say a day: ask 'kab tak?' and never assume kal/tomorrow."
+                problems.append({"employee": m["name"], "status": "need_info", "note": note})
+                continue
+            if existing is not None:
+                it = {**it, "due_date": existing["draft"]["due_date"]}  # keep the date already agreed for this person
             check = tools.validate_task(conn, {**it, "employee_id": m["id"]})
             if check["ok"]:
                 d = check["draft"]
