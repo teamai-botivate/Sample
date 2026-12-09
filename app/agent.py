@@ -48,6 +48,8 @@ class Session:
     change_turn: int | None = None
     acked: bool = False  # the screen already said a short "Ji sir." for this turn
     known: dict[int, str] = field(default_factory=dict)  # people already identified in this conversation (id -> name)
+    suggested_date: str | None = None  # a next-free date the agent offered; the user may accept it with "dusre din / usi din / haan"
+    suggested_for: int | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -257,6 +259,11 @@ TOOLS: list[dict[str, Any]] = [
 ACKED_NOTE = ("\nNOTE: a short 'Ji sir.' acknowledgement has ALREADY been spoken to the user for this message. Do NOT start with 'Ji sir', 'Haan', 'Achha' or any "
               "acknowledgement word; go straight to the specific part (what you are doing, or the answer).")
 
+# Per-turn note: when the user did not say a day, stop the model from SAYING a date it does not have (the tool guard already stops the draft)
+DATE_DISCIPLINE_NOTE = ("\nDATE DISCIPLINE (only about assigning a task): the user's latest message did NOT mention a day. If this request is to assign/create a task, "
+                        "do NOT say, assume or imply any date yet — no 'kal', no 'tomorrow', no weekday, no 'is date ke liye'. Ask one short 'kab tak?'. "
+                        "Never claim a date is set. For a read-only question, just answer normally.")
+
 
 # the model assigns tasks through prepare_tasks only (one call does everything); the form-filling helper stays for the app itself
 TOOLS = [t for t in TOOLS if t["function"]["name"] not in ("update_form", "prepare_task")]  # prepare_task took an employee id the model could get wrong; prepare_tasks takes the spoken name and the server finds the person
@@ -286,11 +293,13 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "Never read out emails, ids or long details unless asked: they are already on the screen (the Employees page opens by itself). For a group of people name at most 3 and say how many more ('Accounts me 7 log hain sir, Roshan, Amit, Meena aur 4 aur, list screen pe hai'). Keep answers under about 30 words unless the user asks for details.\n"
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
-        "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ko GST ka task, kal ke liye.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
+        "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ka GST kaam dekh leta hu.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
         "0b. Assign tasks ONLY with prepare_tasks (it fills the form for the user to watch). Never recap a task or ask 'confirm' unless prepare_tasks returned ok in this same turn.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed only when the user actually said one. If the user did NOT give a day, do NOT put a due_date and do NOT assume 'kal' or tomorrow: call prepare_tasks WITHOUT a date, then ask one short 'kab tak?'. Never invent a date. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
         "2b. BE CONVERSATIONAL, ASK WHEN IN DOUBT: whenever the work (title) is unclear (the user says 'ye task', 'kaam', 'wo wala', or you are not sure what the work is), do NOT invent a title. Ask one short natural question, and if you have a guess you may offer it: 'Sir, ye kaam kya hai?' or 'Title \"Vendor se quotation\" rakh du ya kuch aur?'. If the day is unclear, ask 'kab tak?'. Ask only what is really missing, in ONE short sentence like a human, never a checklist of questions.\n"
+        "2c. TRUST THE TOOL, NOT THE USER, ON AVAILABILITY: never say a person is free on a day unless check_availability/prepare_tasks says that day is free. If the user claims a blocked day is free, correct them in one short line: say that day is blocked (leave/holiday/weekly off) and give the next free date the tool returned. Never call a blocked day free and never contradict the tool.\n"
+        "2d. VOCABULARY: 'चालान / चलान / chalan' means challan (a GST/bill/invoice document), NEVER 'chalana' (to run/drive). So 'GST चालान भरना' = filing a GST challan. Write it 'challan'. Keep business words correct: challan, invoice, quotation, return, voucher, ledger.\n"
         "3. When you have employee, title and date, call prepare_tasks, then recap in one sentence (who, what, when) phrased as a QUESTION, e.g. 'Roshan Kumar ko GST return, Thursday tak, de du sir?'. Never use past tense (no 'assign kar diya', 'ho gaya') before the user's yes: nothing is saved until then.\n"
         "3c. To assign tasks ALWAYS use prepare_tasks directly with the names as spoken (all tasks of the message in one call): it finds the employees and checks leave and holidays itself. Do not call find_employee or check_availability before it. Use find_employee only for questions about people.\n"
         "3a. SEVERAL TASKS in one message ('Roshan ko GST aur Ashok ko quotation'): call prepare_tasks ONCE with a list of ALL the tasks, then give ONE recap of all of them and ask once. If the user corrects one task or adds a detail, call prepare_tasks again with that person's task only (it replaces the older draft of that person; never leave two drafts for the same task). After the user's yes call confirm_task ONCE: it creates all waiting tasks. Never say that a task is created before confirm_task returned ok.\n"
@@ -558,6 +567,19 @@ def _has_date_words(text: str) -> bool:
     return False
 
 
+_NEXT_OR_YES = re.compile(
+    r"(दूसरे\s*दिन|दूसरे|doosre\s*din|dusre\s*din|अगले\s*दिन|agle\s*din|next\s*day|another\s*day|"
+    r"usi\s*din|us\s*din|usee\s*din|same\s*day|wohi\s*din|wahi\s*din|next\s*free|"
+    r"\bhaan\b|\bhan\b|\byes\b|\byeah\b|\bok\b|okay|\btheek\b|\bthik\b|theek\s*hai|thik\s*hai)", re.I)
+_NEG_ASSENT = re.compile(r"(नहीं|नही|\bnahi\b|\bnahin\b|\bno\b|\bnope\b)", re.I)
+
+
+def _is_assent_or_next(text: str) -> bool:
+    """True when the user agrees to the date the agent just offered ('dusre din', 'usi din', 'next free', 'haan', 'ok')."""
+    t = str(text or "")
+    return bool(t.strip()) and not _NEG_ASSENT.search(t) and bool(_NEXT_OR_YES.search(t))
+
+
 def _clean_text(text: Any) -> str:
     """A title or description is a clean line: no quote marks, no apology or leftover bracket from speech ('sorry', 'matlab')."""
     t = re.sub(r"[\"“”‘’]", "", str(text))
@@ -720,25 +742,34 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
                 problems.append({"employee": who, "status": "not_requested",
                                  "note": "that is the logged-in user himself, he did not ask for a task for himself. Ask who he means."})
                 continue
-            if not user_gave_date:  # the user never said a day: reject an invented "kal"/tomorrow instead of showing it
-                existing = next((p for p in old_pending if p["draft"]["employee_id"] == m["id"]), None)
+            title_ok = _title_is_clear(it.get("title"), m["name"])
+            existing = None
+            chosen_date: str | None = None
+            if user_gave_date:
+                chosen_date = it.get("due_date")  # validate_task judges the format/blocking below
             else:
-                existing = None
-            need_title = not _title_is_clear(it.get("title"), m["name"])
-            need_date = (not user_gave_date) and existing is None
-            if need_title or need_date:
-                if need_title and need_date:
+                existing = next((p for p in old_pending if p["draft"]["employee_id"] == m["id"]), None)
+                if existing is not None:
+                    chosen_date = existing["draft"]["due_date"]  # keep the date already agreed for this person
+                elif (session.suggested_date and session.suggested_for == m["id"]
+                      and _is_assent_or_next(_last_user_text(session))):
+                    chosen_date = session.suggested_date  # user accepted the next-free date the agent offered ("dusre din / usi din / haan")
+            date_ok = bool(chosen_date) or user_gave_date
+            if not title_ok or not date_ok:
+                if not title_ok and not date_ok:
                     note = ("the work (title) and the day are both unclear: ask ONE short natural line what the work is and "
                             "'kab tak?' (you may offer a title you think fits and let the user confirm). Never guess a title or kal/tomorrow.")
-                elif need_title:
+                elif not title_ok:
                     note = ("the work (title) is unclear: ask ONE short natural line what the work is ('Sir, kaam kya hai?'); "
                             "you may offer the title you think fits and let the user confirm. Never invent a title.")
                 else:
                     note = "the user did not say a day: ask 'kab tak?' and never assume kal/tomorrow."
                 problems.append({"employee": m["name"], "status": "need_info", "note": note})
                 continue
-            if existing is not None:
-                it = {**it, "due_date": existing["draft"]["due_date"]}  # keep the date already agreed for this person
+            if chosen_date:
+                it = {**it, "due_date": chosen_date}
+            if session.suggested_for == m["id"] and chosen_date:
+                session.suggested_date, session.suggested_for = None, None  # the offered date was used
             check = tools.validate_task(conn, {**it, "employee_id": m["id"]})
             if check["ok"]:
                 d = check["draft"]
@@ -752,12 +783,15 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
                 session.pending.append(entry)
                 this_call.append(entry)
                 prepared.append({"employee": d["employee"], "title": d["title"], "due": d["due_label"], "warnings": check["warnings"]})
+                if session.suggested_for == m["id"]:
+                    session.suggested_date, session.suggested_for = None, None
             else:
                 issue = {"employee": m["name"], "title": it.get("title"), "issue": "; ".join(check["conflicts"]) or "missing: " + ", ".join(check["missing"])}
                 if check["conflicts"]:
                     av = tools.check_availability(conn, m["id"], str(it.get("due_date") or ""))
                     if av.get("next_free_date"):
                         issue["next_free_date"], issue["next_free_label"] = av["next_free_date"], av.get("next_free_label")
+                        session.suggested_date, session.suggested_for = av["next_free_date"], m["id"]  # so "dusre din / usi din" can accept it
                 problems.append(issue)
         if session.pending:
             session.presented_turn = session.turn
@@ -1024,6 +1058,7 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
     text = (user_text or "").strip()[:MAX_USER_CHARS]
     if not text:
         return
+    date_note = "" if (_has_date_words(text) or session.pending) else DATE_DISCIPLINE_NOTE
     session.turn += 1
     session.messages.append({"role": "user", "content": text})
     session.messages = _trim(session.messages)
@@ -1051,7 +1086,7 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
                     say_part(s)
 
             kwargs = {"on_delta": on_delta} if getattr(llm, "streams", False) else {}
-            msg = await llm([{"role": "system", "content": system_prompt(conn) + (ACKED_NOTE if session.acked else "")}] + session.messages, TOOLS, **kwargs)
+            msg = await llm([{"role": "system", "content": system_prompt(conn) + (ACKED_NOTE if session.acked else "") + date_note}] + session.messages, TOOLS, **kwargs)
             for s in sentences.flush():
                 say_part(s)
             if session.cancel:  # the user said stop / changed their mind while the model was thinking: drop this step silently
