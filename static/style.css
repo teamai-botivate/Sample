@@ -442,3 +442,26 @@ input:focus,select:focus,textarea:focus{border-color:var(--brand);box-shadow:var
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}
 }
+
+/* ── orb-first agent: the orb is the face; chat runs in the background until asked for ───────── */
+.agent .orb-stage{display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 14px 8px;flex:none}
+.agent .orb-stage .orb.big{width:128px;height:128px;margin:0}
+.agent .orb-stage .live{padding:7px 16px;border-radius:999px}
+.agent .viewbar{display:flex;gap:4px;margin:4px 14px 8px;padding:3px;background:#eef0fb;border-radius:999px;flex:none}
+.agent .viewbar button{flex:1;border:0;background:transparent;border-radius:999px;padding:6px 8px;font:600 12px system-ui;color:var(--mute);cursor:pointer;white-space:nowrap}
+.agent .viewbar button.on{background:#fff;color:#1c2033;box-shadow:0 1px 3px rgba(16,18,35,.12)}
+.agent .agent-head{padding:10px 14px}
+/* voice view: compact card, no chat, no typing box */
+.agent.v-orb .chat,.agent.v-orb .chips,.agent.v-orb .agent-input,.agent.v-transcript .chips,.agent.v-transcript .agent-input{display:none}
+.agent.v-orb{top:auto;height:auto!important;max-height:calc(100dvh - 90px)}
+.agent.v-orb .approval{max-height:30dvh;overflow:auto}
+.agent.v-transcript .orb-stage,.agent.v-chat .orb-stage{flex-direction:row;justify-content:center;padding:6px 14px 0}
+.agent.v-transcript .orb-stage .orb.big,.agent.v-chat .orb-stage .orb.big{width:56px;height:56px}
+.agent.v-transcript .chat,.agent.v-chat .chat{display:flex}
+@media(max-width:900px){
+  .agent.v-orb{left:8px;right:8px;width:auto}
+  body.agent-open.v-orb{padding-bottom:340px}
+  .agent .orb-stage .orb.big{width:104px;height:104px}
+  .agent.v-transcript .orb-stage .orb.big,.agent.v-chat .orb-stage .orb.big{width:48px;height:48px}
+}
+.agent.min .orb-stage,.agent.min .viewbar,.agent.min .caption{display:none}

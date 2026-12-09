@@ -360,6 +360,15 @@
     if (first) greet();
     if (!live) startLive(first ? greetText() : "");
   });
+  // views: voice (just the orb, chat runs in the background), transcript (read the chat), chat (type + read)
+  function setView(v) {
+    ["orb", "transcript", "chat"].forEach((k) => { panel.classList.toggle("v-" + k, k === v); document.body.classList.toggle("v-" + k, k === v); });
+    document.querySelectorAll(".viewbar button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+    if (v !== "orb") $("chat").scrollTop = 1e6;
+    if (v === "chat" && !matchMedia("(max-width:900px)").matches) $("agentText").focus();
+  }
+  document.querySelectorAll(".viewbar button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  setView("orb");
   $("agentClose").addEventListener("click", () => { setOpen(false); stopLive(); });
   $("agentMin").addEventListener("click", () => { const m = panel.classList.toggle("min"); document.body.classList.toggle("agent-min", m); $("agentMin").textContent = m ? "+" : "–"; });
   function greetText() {

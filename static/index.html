@@ -105,17 +105,25 @@
 
 <button id="agentBtn" class="agent-launch" title="AI Agent"><span class="orb mini"></span><span>AI Agent</span></button>
 
-<section id="agentPanel" class="agent hidden" aria-label="AI Agent">
+<section id="agentPanel" class="agent v-orb hidden" aria-label="AI Agent">
   <div class="agent-head">
+    <div class="agent-name"><b>AI Agent</b><span id="agentState">Ready</span></div>
+    <button id="agentMin" class="x" title="Minimise">–</button>
+    <button id="agentClear" class="link" title="New chat">New</button>
+    <button id="agentClose" class="x" title="Close">×</button>
+  </div>
+  <div class="orb-stage">
     <button type="button" class="orb big" id="orb" aria-label="Agent status">
       <span class="orb-ring r1" aria-hidden="true"></span>
       <span class="orb-ring r2" aria-hidden="true"></span>
       <span class="orb-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
     </button>
-    <div class="agent-name"><b>AI Agent</b><span id="agentState">Ready</span></div>
-    <button id="agentMin" class="x" title="Minimise">–</button>
-    <button id="agentClear" class="link" title="New chat">New</button>
-    <button id="agentClose" class="x" title="Close">×</button>
+    <button type="button" id="liveBtn" class="live" title="Talk live">🎙 Live</button>
+  </div>
+  <div class="viewbar" role="tablist">
+    <button type="button" data-view="orb" class="on">Voice</button>
+    <button type="button" data-view="transcript">View transcript</button>
+    <button type="button" data-view="chat">Chat</button>
   </div>
   <div id="chat" class="chat"></div>
   <div id="steps" class="steps hidden"></div>
@@ -123,7 +131,6 @@
   <div id="chips" class="chips"></div>
   <div id="caption" class="caption hidden"></div>
   <form id="agentForm" class="agent-input">
-    <button type="button" id="liveBtn" class="live" title="Talk live">🎙 Live</button>
     <input id="agentText" placeholder="Type or talk… (English / हिन्दी / Hinglish)" autocomplete="off">
     <button class="btn primary" type="submit">Send</button>
   </form>
