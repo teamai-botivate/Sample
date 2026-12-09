@@ -335,6 +335,16 @@ async def openai_llm(messages: list[dict[str, Any]], tool_defs: list[dict[str, A
         return await _openai_once(messages, tool_defs, on_delta, fallback)
 
 
+_LLM_CLIENT: httpx.AsyncClient | None = None
+
+
+def _llm_client() -> httpx.AsyncClient:
+    global _LLM_CLIENT
+    if _LLM_CLIENT is None or _LLM_CLIENT.is_closed:
+        _LLM_CLIENT = httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15), limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=120))
+    return _LLM_CLIENT
+
+
 async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str, Any]], on_delta: Callable[[str], None] | None, model: str) -> dict[str, Any]:
     """Calls the model with streaming on: the words reach on_delta while they are still being written (so speech can start early)."""
     key = config.ai_key()
@@ -360,7 +370,8 @@ async def _openai_once(messages: list[dict[str, Any]], tool_defs: list[dict[str,
     text_parts: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=15)) as client:
+        if True:  # one shared client: the TLS connection stays open between calls (saves ~0.3-0.5 s per LLM call)
+            client = _llm_client()
             async with client.stream("POST", f"{config.llm_base_url()}/chat/completions", json=body, headers={"Authorization": f"Bearer {key}"}) as resp:
                 if resp.status_code == 401:
                     raise LLMError("auth", "The AI key of this server is not valid.")
