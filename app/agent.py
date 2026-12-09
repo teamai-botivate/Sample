@@ -50,6 +50,9 @@ class Session:
     known: dict[int, str] = field(default_factory=dict)  # people already identified in this conversation (id -> name)
     suggested_date: str | None = None  # a next-free date the agent offered; the user may accept it with "dusre din / usi din / haan"
     suggested_for: int | None = None
+    suggested_turn: int = -99  # the turn in which that date was offered (it is only valid for the next two turns)
+    date_turns: list[int] = field(default_factory=list)  # turns in which the user said a day / date (kept until the request is finished)
+    date_floor: int = 0  # dates said at or before this turn belong to an earlier, finished request
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -261,8 +264,8 @@ ACKED_NOTE = ("\nNOTE: a short 'Ji sir.' acknowledgement has ALREADY been spoken
 
 # Per-turn note: when the user did not say a day, stop the model from SAYING a date it does not have (the tool guard already stops the draft)
 DATE_DISCIPLINE_NOTE = ("\nDATE DISCIPLINE (only about assigning a task): the user's latest message did NOT mention a day. If this request is to assign/create a task, "
-                        "do NOT say, assume or imply any date yet — no 'kal', no 'tomorrow', no weekday, no 'is date ke liye'. Ask one short 'kab tak?'. "
-                        "Never claim a date is set. For a read-only question, just answer normally.")
+                        "do NOT say, assume or imply any date yet — no 'kal', no 'tomorrow', no weekday, no 'is date ke liye'. If you call prepare_tasks, call it WITHOUT writing any words "
+                        "before the call, and ask 'kab tak?' ONLY ONCE, after the tool has answered. Never claim a date is set. For a read-only question, just answer normally.")
 
 
 # the model assigns tasks through prepare_tasks only (one call does everything); the form-filling helper stays for the app itself
@@ -294,6 +297,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
         "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ka GST kaam dekh leta hu.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. When the request is to assign a task, do NOT announce or commit to any date in this acknowledgement: if the user gave a day, say you are checking it ('Ji sir, date check karta hu'), NEVER '11 December ke liye daal deta hu' or 'kal ke liye le raha hu'. The tool tells you afterwards whether the day is free or blocked; only then tell the user. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
+        "0a2. ONE VOICE PER TURN: when you call prepare_tasks or confirm_task, write NO words before the call (the screen has already said a short acknowledgement). After the tool answers, speak ONCE: the recap, or ONE question that covers everything missing (who, what, when) in a single sentence. If you asked WHICH person (or what work) and the user answered something else (only a date, only a day), do NOT pick a person yourself: ask again briefly for the missing part. Never recap or ask for a yes unless prepare_tasks returned a prepared task in this turn. Never ask the same thing twice in a turn, never say a date or 'ho gaya' before the tool has answered, and never contradict what you said a moment ago. Words before a tool call are only for read-only lookups.\n"
         "0b. Assign tasks ONLY with prepare_tasks (it fills the form for the user to watch). Never recap a task or ask 'confirm' unless prepare_tasks returned ok in this same turn.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed only when the user actually said one. If the user did NOT give a day, do NOT put a due_date and do NOT assume 'kal' or tomorrow: call prepare_tasks WITHOUT a date, then ask one short 'kab tak?'. Never invent a date. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
@@ -543,6 +547,25 @@ _WEEKDAYS = ("monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
              "mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun")
 
 
+_DEV_DATE = (
+    r"सोमवार|मंगलवार|बुधवार|गुरुवार|बृहस्पतिवार|शुक्रवार|शनिवार|रविवार|"
+    r"जनवरी|फरवरी|फ़रवरी|मार्च|अप्रैल|अप्रेल|मई|जून|जुलाई|अगस्त|सितंबर|सितम्बर|अक्टूबर|अक्तूबर|नवंबर|नवम्बर|दिसंबर|दिसम्बर|"
+    r"तारीख|तारिख|तिथि|हफ्ते|हफ्ता|हफ़्ते|सप्ताह|महीने|महीना|अगले|इसी\s*हफ्ते|"
+    r"(एक|दो|तीन|चार|पांच|पाँच|छह|छः|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|पन्द्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस|इक्कीस|बाईस|तेईस|चौबीस|पच्चीस|छब्बीस|सत्ताईस|अट्ठाईस|उनतीस|तीस|इकतीस)\s*(दिन|तक|को|तारीख)"
+)
+
+
+def _recent_date(session: "Session") -> bool:
+    """The user said a day / date in this request (any of the last six turns, not only the latest message), so it is not asked again."""
+    return any(t > session.date_floor and session.turn - t <= 6 for t in session.date_turns)
+
+
+def _finish_request(session: "Session") -> None:
+    session.date_floor = session.turn  # what the user said before now belonged to the task that is finished or dropped
+    session.date_turns = []
+    session.suggested_date = session.suggested_for = None
+
+
 def _has_date_words(text: str) -> bool:
     """True only when the user's OWN words contain a day reference (kal/parso/aaj, a weekday, a month, a date).
     This stops a date the user never said (e.g. 'kal') from being invented and shown as a draft."""
@@ -562,7 +585,13 @@ def _has_date_words(text: str) -> bool:
         return True
     if re.search(r"\b(tareekh|tarikh|taareekh)\b", t):            # 11 tareekh
         return True
-    if re.search(r"\b\d{1,2}\s*ko\b", t):                         # 11 ko
+    if re.search(r"\b\d{1,2}\s*(ko|tak|th|st|nd|rd)\b", t) or re.search(r"\d{1,2}\s*(को|तक|तारीख|तारिख)", t):  # 11 ko / 11 tak / 11 को
+        return True
+    if re.search(_DEV_DATE, t):
+        return True
+    if re.search(r"\b(next|this|agle|agla|is|iss)\s+(week|month|hafte|hafta|mahine|mahina)\b|\b(hafte|hafta|mahine|mahina|week|month)\s*(ke\s*)?(end|baad|me|mein)\b", t):
+        return True
+    if re.search(r"\b(\d+|ek|do|teen|char|paanch|chhe|saat|aath|nau|das)\s*(din|days?|hafte|weeks?)\s*(me|mein|baad|tak|later)?\b", t):
         return True
     return False
 
@@ -722,7 +751,7 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         this_call: list[dict[str, Any]] = []  # drafts made by THIS call (a new call for a person replaces that person's older draft)
         old_pending = list(session.pending)
         today = config.today_ist()
-        user_gave_date = _has_date_words(_last_user_text(session))
+        user_gave_date = _recent_date(session)
         for it in items:
             rel = _resolve_when(it.get("when"), today)
             if rel:
@@ -752,8 +781,8 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
                 existing = next((p for p in old_pending if p["draft"]["employee_id"] == m["id"]), None)
                 if existing is not None:
                     chosen_date = existing["draft"]["due_date"]  # keep the date already agreed for this person
-                elif (session.suggested_date and session.suggested_for == m["id"]
-                      and _is_assent_or_next(_last_user_text(session))):
+                elif (session.suggested_date and session.suggested_for == m["id"] and session.turn - session.suggested_turn <= 2
+                      and len(re.findall(r"\w+", _last_user_text(session))) <= 6 and _is_assent_or_next(_last_user_text(session))):
                     chosen_date = session.suggested_date  # user accepted the next-free date the agent offered ("dusre din / usi din / haan")
             date_ok = bool(chosen_date) or user_gave_date
             if not title_ok or not date_ok:
@@ -792,7 +821,7 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
                     av = tools.check_availability(conn, m["id"], str(it.get("due_date") or ""))
                     if av.get("next_free_date"):
                         issue["next_free_date"], issue["next_free_label"] = av["next_free_date"], av.get("next_free_label")
-                        session.suggested_date, session.suggested_for = av["next_free_date"], m["id"]  # so "dusre din / usi din" can accept it
+                        session.suggested_date, session.suggested_for, session.suggested_turn = av["next_free_date"], m["id"], session.turn  # so "dusre din / usi din" can accept it
                 problems.append(issue)
         if session.pending:
             session.presented_turn = session.turn
@@ -902,6 +931,7 @@ def execute_tool(conn: sqlite3.Connection, session: Session, name: str, args: di
         _step(emit, sid, "Forgetting", "done" if gone else "warn", f"{gone} note(s) removed")
         return {"ok": gone > 0, "removed": gone}
     if name == "cancel_task":
+        _finish_request(session)
         session.pending = []
         session.presented_turn = None
         emit({"type": "cancelled"})
@@ -981,6 +1011,8 @@ def create_now(conn: sqlite3.Connection, session: Session, via: str, emit: Emit 
             failed.append({"task": f"{p['draft']['employee']}: {p['draft']['title']}", "error": res["error"]})
     if not session.pending:
         session.presented_turn = None
+        if created:
+            _finish_request(session)
     if not created:
         _step(emit, sid, "Creating the task", "error", failed[0]["error"])
         return {"ok": False, "error": failed[0]["error"], "failed": failed}
@@ -1059,8 +1091,10 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
     text = (user_text or "").strip()[:MAX_USER_CHARS]
     if not text:
         return
-    date_note = "" if (_has_date_words(text) or session.pending or session.suggested_date) else DATE_DISCIPLINE_NOTE
     session.turn += 1
+    if _has_date_words(text):
+        session.date_turns.append(session.turn)
+    date_note = "" if (_recent_date(session) or session.pending or session.suggested_date) else DATE_DISCIPLINE_NOTE
     session.messages.append({"role": "user", "content": text})
     session.messages = _trim(session.messages)
     emit({"type": "turn_start"})

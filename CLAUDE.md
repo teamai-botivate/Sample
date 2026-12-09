@@ -375,3 +375,13 @@ docker compose up --build
 - Files: `app/agent.py`, `CLAUDE.md`.
 - Why: The data/guard was correct (aakhir me approval card due Mon 14 Dec sahi bana), par user "हाँ" bolta raha aur agent date dohrata raha; aur pehle date bole bina-check.
 - Verified: `python -m compileall app` OK; `_is_assent_or_next` 10 cases (हाँ/हां/ठीक True; नहीं/नहीं कर दो/अभी/question False); in-memory seeded DB: parso blocked → suggestion 14 Dec → user "हाँ दे सकते हैं।" → draft prepared due **Mon, 14 Dec**, suggestion cleared. (`httpx` stub se helpers/execute_tool chalaye.)
+
+### 2026-12-09 — Date memory, one voice per turn, steadier tone (branch `Prabhat-fixes`, from `Prabhat`)
+- What:
+  - Date guard now looks at the whole request, not only the last message: `Session.date_turns` / `_recent_date()` (last 6 turns, reset by `_finish_request()` when tasks are created, cancelled or dropped). `_has_date_words()` now understands Devanagari weekdays/months/number words (शुक्रवार, दिसंबर, ग्यारह तारीख), "11 tak/को/तक", "next week", "teen din mein".
+  - "dusre din / haan" assent is accepted only within 2 turns of the offer and only for short replies (<= 6 words).
+  - Prompt rule 0a2 "ONE VOICE PER TURN": no words before `prepare_tasks`/`confirm_task`, ask one combined question after the tool; do not pick a person when the user only answered the date. `DATE_DISCIPLINE_NOTE` no longer asks "kab tak?" before the tool (it was asked twice: before and after).
+  - Voice: `SARVAM_TEMPERATURE` default 0.2 -> 0.05; the whole-clip TTS now returns mp3 like the stream endpoint (same codec on every line). Measured (crude F0, 8 lines): Roman text 29 Hz spread, Devanagari text 13-20 Hz, so keep `TTS_TRANSLITERATE=1`.
+  - Tests: fixed the 3 failing tests (date words in the test sentences, merged-sentence expectation), added DateMemoryTests. 56 tests pass.
+- Files: `app/agent.py`, `app/main.py`, `app/config.py`, `tests/*`, `CLAUDE.md`.
+- Verified: unit tests; real gpt-4o conversation ("Roshan ko GST return" -> "15 December" -> "Roshan Kumar ko" -> "haan") created the task with the date from the earlier turn, one spoken message per turn; Sarvam mp3 full endpoint returns 200.

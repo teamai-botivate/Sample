@@ -308,14 +308,14 @@ class MultiTaskAndTroubleTests(unittest.TestCase):
 class WrongPersonSafetyTests(MultiTaskAndTroubleTests):
     def test_task_for_the_admin_himself_is_refused_unless_asked(self):
         d = self.day(3)
-        self.turn("Roshan ko GST bol do", [[("prepare_tasks", {"tasks": [{"employee": "Satyendra Admin", "title": "GST Chalan", "due_date": d}]})], "kaun sa Roshan sir?"])
+        self.turn("Roshan ko kal GST bol do", [[("prepare_tasks", {"tasks": [{"employee": "Satyendra Admin", "title": "GST Chalan", "due_date": d}]})], "kaun sa Roshan sir?"])
         self.assertEqual(self.s.pending, [])
         self.turn("mujhe GST ka task do", [[("prepare_tasks", {"tasks": [{"employee": "Satyendra Admin", "title": "GST Chalan", "due_date": d}]})], "x"])
         self.assertEqual(len(self.s.pending), 1)
 
     def test_confirm_must_match_what_is_waiting(self):
         d = self.day(3)
-        self.turn("a", [[("prepare_tasks", {"tasks": [{"employee": "Ashok Nair", "title": "Quotation", "due_date": d}]})], "x"])
+        self.turn("Ashok ko Friday tak quotation do", [[("prepare_tasks", {"tasks": [{"employee": "Ashok Nair", "title": "Quotation", "due_date": d}]})], "x"])
         self.turn("haan", [[("confirm_task", {"tasks": [{"employee": "Roshan Kumar"}]})], "never used"])
         self.assertNotIn("created", [e["type"] for e in self.ev])  # nothing created: it does not match
         self.assertIn("Ashok Nair", [e["text"] for e in self.ev if e["type"] == "say"][-1])
@@ -375,3 +375,40 @@ class NamesAndNotesTests(unittest.TestCase):
         self.assertFalse(agent.execute_tool(conn, session, "remember", {"note": "my api key is sk-123"}, lambda e: None, 2)["ok"])
         agent.execute_tool(conn, session, "forget", {"note": "respectful bhasha"}, lambda e: None, 3)
         self.assertNotIn("respectful bhasha", agent.system_prompt(conn))
+
+
+class DateMemoryTests(MultiTaskAndTroubleTests):
+    """The date the user said stays known for the whole request (not only the latest message) and Hindi (Devanagari) dates count."""
+
+    def test_devanagari_and_other_date_words_are_recognised(self):
+        for t in ["शुक्रवार तक कर दो", "11 दिसंबर को", "ग्यारह तारीख को", "अगले हफ्ते", "सोमवार", "next week", "11 तक", "बताया था कि ग्यारह दिसंबर को", "kal tak", "Friday tak", "teen din mein"]:
+            self.assertTrue(agent._has_date_words(t), t)
+        for t in ["GST challan", "Roshan Kumar को", "हाँ", "Accounts में कौन है"]:
+            self.assertFalse(agent._has_date_words(t), t)
+
+    def test_date_said_earlier_is_not_asked_again(self):
+        d = self.day(3)
+        self.turn("Roshan को GST return का task दो। 11 December", [[("prepare_tasks", {"tasks": [{"employee": "Roshan", "title": "GST return", "due_date": d}]})], "kaun sa Roshan?"])
+        self.assertEqual(self.s.pending, [])  # two Roshans: nothing prepared yet
+        self.turn("Roshan Kumar को।", [[("prepare_tasks", {"tasks": [{"employee": "Roshan Kumar", "title": "GST return", "due_date": d}]})], "x"])
+        self.assertEqual(len(self.s.pending), 1)  # the date from the earlier turn is still known
+
+    def test_no_date_at_all_is_still_asked(self):
+        d = self.day(3)
+        self.turn("Roshan Kumar को GST return का task दो।", [[("prepare_tasks", {"tasks": [{"employee": "Roshan Kumar", "title": "GST return", "due_date": d}]})], "kab tak?"])
+        self.assertEqual(self.s.pending, [])
+
+    def test_a_finished_request_does_not_lend_its_date_to_the_next_one(self):
+        d = self.day(3)
+        self.turn("Roshan Kumar को kal GST return का task दो", [[("prepare_tasks", {"tasks": [{"employee": "Roshan Kumar", "title": "GST return", "due_date": d}]})], "x"])
+        self.turn("haan", [[("confirm_task", {"tasks": [{"employee": "Roshan Kumar"}]})], "x"])
+        self.assertTrue(any(e["type"] == "created" for e in self.ev))
+        self.turn("Ashok Nair को vendor quotation का task दो", [[("prepare_tasks", {"tasks": [{"employee": "Ashok Nair", "title": "Vendor quotation", "due_date": d}]})], "kab tak?"])
+        self.assertEqual(self.s.pending, [])
+
+    def test_assent_only_counts_when_short_and_recent(self):
+        self.s.suggested_date, self.s.suggested_for, self.s.suggested_turn, self.s.turn = "2026-12-14", 7, 1, 5
+        # stale (4 turns old): never used
+        self.assertFalse(self.s.turn - self.s.suggested_turn <= 2)
+        self.assertTrue(agent._is_assent_or_next("हाँ"))
+        self.assertFalse(agent._is_assent_or_next("नहीं"))

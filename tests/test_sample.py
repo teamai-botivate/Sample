@@ -95,7 +95,7 @@ class Streaming(unittest.TestCase):
         llm.streams = True
         asyncio.run(agent.run_turn(c, ses, "hi", ev.append, llm))
         says = [e for e in ev if e["type"] == "say"]
-        self.assertEqual([e["text"] for e in says], ["Pehla vaakya.", "Dusra vaakya.", "Teesra"])
+        self.assertEqual([e["text"] for e in says], ["Pehla vaakya. Dusra vaakya.", "Teesra"])  # a very short sentence is merged with the next one (fewer clips, steadier voice)
         self.assertTrue(all(e.get("part") and e["id"] == says[0]["id"] for e in says))
 
 class Stop(unittest.TestCase):

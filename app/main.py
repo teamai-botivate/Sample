@@ -304,6 +304,7 @@ async def agent_stop(request: Request, session: agent.Session = Depends(session_
         body = {}
     session.cancel = True
     if body.get("cancel_draft"):
+        agent._finish_request(session)
         session.pending = []
         session.presented_turn = None
         session.change = None
@@ -314,6 +315,7 @@ async def agent_stop(request: Request, session: agent.Session = Depends(session_
 @app.post("/api/agent/cancel")
 async def agent_cancel(session: agent.Session = Depends(session_for)) -> dict[str, bool]:
     async with session.lock:
+        agent._finish_request(session)
         session.pending = []
         session.presented_turn = None
         session.change = None
@@ -421,7 +423,7 @@ async def _sarvam_tts(text: str) -> bytes | None:
     spoken = await _devanagari(text)
     for key in sarvam.ordered():
         payload = {"text": spoken, "target_language_code": "hi-IN", "model": config.SARVAM_MODEL(), "speaker": config.SARVAM_SPEAKER(),
-                   "speech_sample_rate": 24000, "temperature": config.SARVAM_TEMPERATURE()}
+                   "speech_sample_rate": 24000, "temperature": config.SARVAM_TEMPERATURE(), "output_audio_codec": "mp3"}
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.post(config.SARVAM_URL(), headers={"api-subscription-key": key}, json=payload)
@@ -463,8 +465,8 @@ async def _tts_full(text: str) -> tuple[bytes, str]:
         return _tts_cache[text]
     audio = await _sarvam_tts(text)
     if audio:
-        _remember(text, audio, "audio/wav")
-        return audio, "audio/wav"
+        _remember(text, audio, "audio/mpeg")
+        return audio, "audio/mpeg"
     audio = await _eleven_tts(text)
     if audio:
         return audio, "audio/mpeg"
