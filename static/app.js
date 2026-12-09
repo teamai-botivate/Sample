@@ -392,7 +392,7 @@
   }
   const mode = () => (speaking ? "speaking" : busy ? "thinking" : live ? "listening" : "idle");
   const refreshOrb = () => setOrb(mode());
-  $("orb").addEventListener("click", () => { if (busy) stopWork(false, "Stop"); else if (speaking) interrupt(); });
+  $("orb").addEventListener("click", () => { if (gws) { if (speaking || busy) gemInterrupt(); } else if (busy) stopWork(false, "Stop"); else if (speaking) interrupt(); });
 
   const ICON = { active: "◌", done: "✓", warn: "!", error: "✕" };
   function renderStep(ev) {
@@ -438,6 +438,7 @@
   function handleUtterance(raw) {
     const text = (raw || "").trim();
     if (!text) return;
+    if (gws) return gemSendText(text); // Gemini live: the model itself decides what "stop" or "cancel" means
     const w = words(text).join(" "), n = words(text).length;
     // "hmm", "ek minute", "sochta hu": the user is thinking. Stay quiet and keep listening (about 5 s of patience), do not answer.
     if (!busy && !speaking && n <= 6 && THINK_RE.test(w)) { patientUntil = Date.now() + 5000; showCaption(""); return; }
@@ -454,7 +455,7 @@
   // nobody speaks for a while after the agent finished: ask once instead of sitting silent
   let nudged = false;
   setInterval(() => {
-    if (!live || busy || speaking || !spokeAt) return;
+    if (!live || gws || busy || speaking || !spokeAt) return; // (Gemini mode: the model handles silence)
     const idle = Date.now() - Math.max(spokeAt, lastHeardAt);
     if (idle > 25000 && !nudged) { nudged = true; const q = "Sir, aap wahin hain? Koi task ya kaam bataiye, main sunta hoon."; bubble("ai", q); say(q); }
     if (idle < 25000) nudged = false;
@@ -474,6 +475,7 @@
   async function send(text) {
     text = (text || "").trim();
     if (!text) return;
+    if (gws) return gemSendText(text);
     const acked = ackNext; ackNext = false;
     if (busy) { curAbort?.abort(); interrupt(); fillEpoch++; } // you cut in while it was working: the old work stops, the new request starts
     const my = ++curTurn;
@@ -495,32 +497,38 @@
         while ((i = buf.indexOf("\n\n")) >= 0) {
           const line = buf.slice(0, i).replace(/^data: /, ""); buf = buf.slice(i + 2);
           if (!line || stale()) continue;
-          const ev = JSON.parse(line);
-          if (ev.type === "step") renderStep(ev);
-          else if (ev.type === "page") openPage(ev.page, ev);
-          else if (ev.type === "changed") { await Promise.all(fills); if (!stale()) { $("approval").classList.add("hidden"); refreshAfter(ev.areas, ev.summary); } }
-          else if (ev.type === "choices") setChips(ev.options);
-          else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
-          else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.cards || ev.card); }
-          else if (ev.type === "say" && ev.part) { // the reply arrives sentence by sentence: shown and spoken at once
-            let b = document.getElementById("say-" + ev.id);
-            if (!b) { b = bubble("ai", ""); b.id = "say-" + ev.id; }
-            AR.addPart(b, ev.text); $("chat").scrollTop = 1e6;
-            if (live) say(AR.plain(ev.text));
-          }
-          else if (ev.type === "say") {
-            bubble("ai", ev.text);
-            if (ev.progress) { if (live) progressTimer = setTimeout(() => say(ev.text), 1800); } // a progress line is spoken only if the work is really slow
-            else { clearTimeout(progressTimer); if (live) say(AR.plain(ev.text)); }
-          }
-          else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task, true); }
-          else if (ev.type === "cancelled") $("approval").classList.add("hidden");
-          else if (ev.type === "error") bubble("err", ev.message);
+          await handleAgentEvent(JSON.parse(line), fills, stale);
         }
       }
       await Promise.all(fills);
     } catch (e) { if (e.name !== "AbortError" && !stale()) bubble("err", "Connection problem. Please try again."); }
     finally { clearTimeout(progressTimer); if (!stale()) { busy = false; refreshOrb(); } }
+  }
+  // one event of the agent (from the SSE stream, or from {"type":"agent_event"} in the Gemini live socket)
+  async function handleAgentEvent(ev, fills, stale) {
+    const tts = live && !gws; // in a Gemini live session the model speaks itself: no Sarvam voice
+    if (ev.type === "step") renderStep(ev);
+    else if (ev.type === "page") openPage(ev.page, ev);
+    else if (ev.type === "changed") { await Promise.all(fills); if (!stale()) { $("approval").classList.add("hidden"); refreshAfter(ev.areas, ev.summary); } }
+    else if (ev.type === "choices") setChips(ev.options);
+    else if (ev.type === "fill") fills.push(queueFill(ev.fields, ev.partial));
+    else if (ev.type === "approval") { await Promise.all(fills); if (!stale()) renderApproval(ev.cards || ev.card); }
+    else if (ev.type === "say" && ev.part) { // the reply arrives sentence by sentence: shown and spoken at once
+      if (gws) return; // Gemini mode: the text comes as ai_text
+      let b = document.getElementById("say-" + ev.id);
+      if (!b) { b = bubble("ai", ""); b.id = "say-" + ev.id; }
+      AR.addPart(b, ev.text); $("chat").scrollTop = 1e6;
+      if (tts) say(AR.plain(ev.text));
+    }
+    else if (ev.type === "say") {
+      if (gws) return;
+      bubble("ai", ev.text);
+      if (ev.progress) { if (tts) progressTimer = setTimeout(() => say(ev.text), 1800); } // a progress line is spoken only if the work is really slow
+      else { clearTimeout(progressTimer); if (tts) say(AR.plain(ev.text)); }
+    }
+    else if (ev.type === "created") { await Promise.all(fills); if (!stale()) onCreated(ev.task, true); }
+    else if (ev.type === "cancelled") $("approval").classList.add("hidden");
+    else if (ev.type === "error") bubble("err", ev.message);
   }
   $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); unlockAudio(); handleUtterance($("agentText").value); });
 
@@ -704,6 +712,7 @@
   async function startLive(hello) {
     if (live || starting) return;
     starting = true;
+    if (gemOn()) return startGemini(hello);
     $("agentNote").textContent = "Connecting the microphone…";
     if (hello) say(hello); // the greeting starts at once, while the microphone and the listening connection are still being set up
     try {
@@ -739,8 +748,77 @@
     } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
     finally { starting = false; }
   }
+  // ── Gemini Live (speech to speech): used only when /api/status says live_engine = "gemini"; otherwise none of this runs ──
+  // One WebSocket (/ws/live): mic PCM16 16 kHz goes up, PCM16 24 kHz voice + JSON events (state, transcripts, agent_event) come down.
+  let gws = null, gplayer = null, gAi = null, gAiRaw = "", gSkipAi = false, gFills = [];
+  const gemOn = () => !!(STATUS && STATUS.live_engine === "gemini" && window.GeminiPlayer);
+  const gemSend = (o) => { try { if (gws && gws.readyState === 1) gws.send(JSON.stringify(o)); } catch {} };
+  function gemInterrupt() { gplayer?.flush(); gemSend({ type: "interrupt" }); busy = false; speaking = false; spokeAt = Date.now(); refreshOrb(); }
+  function gemSendText(text) {
+    if (!gws || gws.readyState !== 1) return;
+    gplayer?.flush(); gAi = null; gAiRaw = ""; gSkipAi = false;
+    bubble("user", text); $("agentText").value = ""; $("steps").innerHTML = ""; setChips([]);
+    gemSend({ type: "text", text }); busy = true; refreshOrb();
+  }
+  async function gemMessage(m) {
+    if (typeof m.data !== "string") { gplayer?.push(m.data); return; }
+    let d; try { d = JSON.parse(m.data); } catch { return; }
+    if (d.type === "state") { busy = d.state === "thinking"; refreshOrb(); } // speaking comes from the audio that really plays
+    else if (d.type === "user_text") {
+      const t = (d.text || "").trim();
+      if (!d.final) { if (t) { lastHeardAt = Date.now(); showCaption(t); } return; }
+      showCaption("");
+      if (!t) return;
+      bubble("user", t); gAi = null; gAiRaw = ""; gSkipAi = false; $("steps").innerHTML = ""; setChips([]); gFills = [];
+    }
+    else if (d.type === "ai_text") {
+      if (gSkipAi || !d.text) return; // the opening greeting is already on screen
+      if (!gAi) { gAi = bubble("ai", ""); gAiRaw = ""; }
+      gAiRaw += d.text; gAi.dataset.raw = gAiRaw; gAi.innerHTML = AR.md(gAiRaw); $("chat").scrollTop = 1e6;
+    }
+    else if (d.type === "interrupted") { gplayer?.flush(); gAi = null; gSkipAi = false; }
+    else if (d.type === "turn_complete") { gAi = null; gSkipAi = false; busy = false; spokeAt = Date.now(); refreshOrb(); }
+    else if (d.type === "agent_event" && d.event) { try { await handleAgentEvent(d.event, gFills, () => false); } catch (e) { console.warn("agent_event", e); } }
+    else if (d.type === "error") bubble("err", d.message || "Something went wrong.");
+  }
+  async function startGemini(hello) {
+    $("agentNote").textContent = "Connecting the microphone…";
+    try {
+      ctx = new AudioContext(); ctx.resume(); // created inside the tap, so phones let it play
+      let j;
+      [j, stream] = await Promise.all([
+        openToken("gemini"),
+        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }),
+        ctx.audioWorklet.addModule("/static/voice-worklet.js"),
+      ]);
+      const sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + j.url);
+      sock.binaryType = "arraybuffer";
+      gws = sock;
+      await new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("The voice connection is slow. Please try again.")), 10000); sock.onopen = () => { clearTimeout(t); res(); }; sock.onerror = () => { clearTimeout(t); rej(new Error("Could not open the voice connection")); }; });
+      gplayer = GeminiPlayer.create(ctx, (on) => { speaking = on; if (!on) spokeAt = Date.now(); refreshOrb(); });
+      sock.onmessage = (m) => { if (gws === sock) gemMessage(m); };
+      sock.onclose = () => { if (gws === sock && live) { stopLive(); $("agentNote").textContent = "The voice connection closed. Tap Live to start again."; } };
+      const src = ctx.createMediaStreamSource(stream);
+      node = new AudioWorkletNode(ctx, "voice-pcm");
+      node.port.onmessage = (e) => { if (sock.readyState === 1 && sock.bufferedAmount < 1e6) sock.send(e.data); };
+      src.connect(node);
+      const mute = ctx.createGain(); mute.gain.value = 0; node.connect(mute); mute.connect(ctx.destination);
+      live = true; $("liveBtn").classList.add("on"); $("liveBtn").textContent = "■ Stop";
+      $("agentNote").textContent = "Live: just talk. Tap the orb to interrupt the agent.";
+      if (hello) { gSkipAi = true; gemSend({ type: "text", text: "Greet the user now in one short Hinglish sentence, exactly: " + hello }); }
+      refreshOrb();
+    } catch (e) { stopLive(); $("agentNote").textContent = e.message || "Could not start live voice"; }
+    finally { starting = false; }
+  }
+  function gemStop() {
+    const sock = gws; gws = null;
+    try { if (sock) { sock.onclose = sock.onmessage = null; if (sock.readyState === 1) sock.send(JSON.stringify({ type: "stop" })); sock.close(); } } catch {}
+    try { gplayer?.close(); } catch {}
+    if (sock) { busy = false; speaking = false; }
+    gplayer = null; gAi = null; gAiRaw = ""; gSkipAi = false; gFills = [];
+  }
   function stopLive() {
-    const wasLive = live; live = false; clearTimeout(timer); pending = ""; showCaption("");
+    const wasLive = live; live = false; gemStop(); clearTimeout(timer); pending = ""; showCaption("");
     try { ws?.readyState === 1 && ws.send(JSON.stringify({ type: "Terminate" })); ws?.close(); } catch {}
     try { node?.disconnect(); ctx?.close(); stream?.getTracks().forEach((t) => t.stop()); } catch {}
     ws = ctx = stream = node = null; interrupt();
@@ -753,9 +831,9 @@
     STATUS = await (await fetch("/api/status")).json();
     META = await (await api("/api/meta")).json();
     fillSelects(); await loadRecent();
-    fetchClip(greetText()); // the greeting is prepared before the first tap, so it starts the moment the agent opens
+    if (!gemOn()) fetchClip(greetText()); // the greeting is prepared before the first tap, so it starts the moment the agent opens
     if (!STATUS.ai) $("agentNote").textContent = "AI key not set on the server: the agent cannot answer yet.";
-    if (!STATUS.listen) $("liveBtn").style.display = "none";
+    if (!STATUS.listen && !gemOn()) $("liveBtn").style.display = "none";
     const q = new URLSearchParams(location.search); // ?page=employees&open=1&demo=1 : open a page / the agent (no mic) / sample content, for screenshots and demos
     if (q.get("page")) openPage(q.get("page"));
     if (q.get("open")) { setOpen(true); greet(); }

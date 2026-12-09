@@ -106,3 +106,11 @@ SARVAM_STT_URL = lambda: env("SARVAM_STT_URL", "wss://api.sarvam.ai/speech-to-te
 SARVAM_TRANSLITERATE_URL = lambda: env("SARVAM_TRANSLITERATE_URL", "https://api.sarvam.ai/transliterate")  # noqa: E731
 # Roman Hinglish -> Devanagari for the Hindi voice only (the screen keeps the Roman text). Default on; set 0 to disable.
 TTS_TRANSLITERATE = lambda: env("TTS_TRANSLITERATE", "1").strip().lower() not in ("0", "false", "no", "off")  # noqa: E731
+
+# Gemini Live (one speech-to-speech model instead of STT + LLM + TTS). Off unless VOICE_ENGINE=gemini and a key exists.
+GEMINI_API_KEY = lambda: env("GEMINI_API_KEY") or env("GOOGLE_API_KEY")        # noqa: E731
+GEMINI_MODEL = lambda: env("GEMINI_MODEL", "gemini-4-live")                    # noqa: E731
+GEMINI_FALLBACK_MODEL = lambda: env("GEMINI_FALLBACK_MODEL", "gemini-3.8-live")  # noqa: E731
+GEMINI_VOICE = lambda: env("GEMINI_VOICE", "Charon")                           # noqa: E731
+GEMINI_WS_URL = lambda: env("GEMINI_WS_URL", "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")  # noqa: E731
+VOICE_ENGINE = lambda: env("VOICE_ENGINE", "classic").lower()                  # noqa: E731  (classic | gemini)

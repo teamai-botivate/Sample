@@ -385,3 +385,14 @@ docker compose up --build
   - Tests: fixed the 3 failing tests (date words in the test sentences, merged-sentence expectation), added DateMemoryTests. 56 tests pass.
 - Files: `app/agent.py`, `app/main.py`, `app/config.py`, `tests/*`, `CLAUDE.md`.
 - Verified: unit tests; real gpt-4o conversation ("Roshan ko GST return" -> "15 December" -> "Roshan Kumar ko" -> "haan") created the task with the date from the earlier turn, one spoken message per turn; Sarvam mp3 full endpoint returns 200.
+
+---
+
+## Gemini Live voice mode (speech-to-speech, optional)
+
+- **Switch:** `VOICE_ENGINE=gemini` + `GEMINI_API_KEY` (`/api/status` then reports `live_engine: "gemini"`, else `"classic"`). Env: `GEMINI_MODEL` (default `gemini-4-live`; on a setup failure the session retries `GEMINI_FALLBACK_MODEL`, default `gemini-3.8-live`), `GEMINI_VOICE` (`Charon`), `GEMINI_WS_URL`. The classic STT+LLM+TTS path is untouched.
+- **Flow:** `GET /api/voice/token?engine=gemini` (with the page's `X-Session`) -> `{"url": "/ws/live?t=<60 s one-use ticket>"}`; the ticket is bound to that session id, so the websocket uses the SAME `agent.Session` as the rest of the page. `app/gemini_live.py` proxies to Gemini BidiGenerateContent.
+- **Safety stays server-side:** Gemini only decides when to call a tool; `agent.execute_tool` runs it (approval gate, date guards, name matching). Each user turn calls `agent.begin_user_turn` (shared with `run_turn`: turn counter, date_turns, messages). Tool results may carry `tell_user` (lost/recap lines) and `note` (date discipline) for the model. `say` events are NOT forwarded (Gemini speaks itself); other `emit` events go to the browser as `agent_event`.
+- **Browser protocol:** client sends binary PCM16 16 kHz mono, `{"type":"text","text"}` (queued until setup is done), `{"type":"stop"}`. Server sends binary PCM16 24 kHz, and JSON `state|user_text|ai_text|interrupted|turn_complete|agent_event|error`.
+- **Reconnect:** `goAway`/close -> reconnect with the last `sessionResumptionUpdate` handle (max 5 times).
+- **Tests/probe:** `tests/test_gemini_live.py` (fake local Gemini websocket); `scripts/gemini_probe.py` (needs a real key: lists Live models, prints time to first audio byte).

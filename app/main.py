@@ -18,7 +18,7 @@ from fastapi import WebSocket, Depends, FastAPI, Header, HTTPException, Request,
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import sarvam, agent, config, db, ops, tools, voice
+from . import gemini_live, sarvam, agent, config, db, ops, tools, voice
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
@@ -80,6 +80,7 @@ def status(request: Request) -> dict[str, Any]:
     return {
         "ai": bool(config.ai_key()), "listen": bool(config.ASSEMBLYAI_API_KEY()),
         "provider": config.LLM_PROVIDER(), "model": config.llm_model(), "today": config.today_ist(), "admin": config.ADMIN_NAME,
+        "live_engine": "gemini" if (config.VOICE_ENGINE() == "gemini" and config.GEMINI_API_KEY()) else "classic",
         "voice": "sarvam" if sarvam.available() else "elevenlabs" if (config.ELEVENLABS_API_KEY() and config.ELEVENLABS_VOICE_ID()) else "openai",
     }
 
@@ -131,11 +132,37 @@ def reset(request: Request) -> dict[str, bool]:
 
 
 _stt_tickets: dict[str, float] = {}
+_live_tickets: dict[str, tuple[float, str]] = {}
+
+
+@app.websocket("/ws/live")
+async def live_ws(ws: WebSocket) -> None:
+    """Browser <-> Gemini Live speech-to-speech (protocol in app/gemini_live.py)."""
+    exp, sid = _live_tickets.pop(ws.query_params.get("t", ""), (0.0, ""))
+    if exp < time.time():
+        await ws.close(4003)
+        return
+    try:
+        limit(ws, "live", config.MAX_AGENT_CALLS_PER_DAY())  # type: ignore[arg-type]
+    except HTTPException:
+        await ws.close(4029)
+        return
+    await ws.accept()
+    await gemini_live.run(ws, _conn, session_for(sid))
 
 
 @app.get("/api/voice/token")
-async def voice_token(request: Request, engine: str = "") -> dict[str, Any]:
+async def voice_token(request: Request, engine: str = "", x_session: str = Header(default="")) -> dict[str, Any]:
     limit(request, "voice", config.MAX_TOKENS_PER_DAY())
+    if engine == "gemini":
+        if not config.GEMINI_API_KEY():
+            raise HTTPException(503, "Gemini voice is not configured.")
+        now = time.time()
+        for t in [t for t, (exp, _s) in _live_tickets.items() if exp < now]:
+            _live_tickets.pop(t, None)
+        ticket = secrets.token_urlsafe(16)
+        _live_tickets[ticket] = (now + 60, session_for(x_session).id)  # one use, one minute, bound to the page's agent session
+        return {"ok": True, "engine": "gemini", "url": f"/ws/live?t={ticket}", "expires_in": 60}
     if sarvam.available() and engine != "assembly":
         now = time.time()
         for t in [t for t, exp in _stt_tickets.items() if exp < now]:

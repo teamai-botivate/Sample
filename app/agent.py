@@ -1097,17 +1097,24 @@ def language_of(text: str) -> str:
     return "hi" if re.search(r"[ऀ-ॿ]", text) else "en"
 
 
-async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, emit: Emit, llm: Llm | None = None) -> None:
-    llm = llm or openai_llm
-    text = (user_text or "").strip()[:MAX_USER_CHARS]
-    if not text:
-        return
+def begin_user_turn(session: Session, text: str) -> str:
+    """Start of every user turn (typed, classic voice or Gemini Live): count the turn, remember a spoken date, record the user's words.
+    Returns the per-turn date-discipline note ("" when a date is already known)."""
     session.turn += 1
     if _has_date_words(text):
         session.date_turns.append(session.turn)
     date_note = "" if (_recent_date(session) or session.pending or session.suggested_date) else DATE_DISCIPLINE_NOTE
     session.messages.append({"role": "user", "content": text})
     session.messages = _trim(session.messages)
+    return date_note
+
+
+async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, emit: Emit, llm: Llm | None = None) -> None:
+    llm = llm or openai_llm
+    text = (user_text or "").strip()[:MAX_USER_CHARS]
+    if not text:
+        return
+    date_note = begin_user_turn(session, text)
     emit({"type": "turn_start"})
     _step(emit, "understand", "Understanding your request", "active")
     n = 0

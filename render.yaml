@@ -19,3 +19,11 @@ services:
       # Chat model on OpenAI (model comes from the Render dashboard OPENAI_MODEL; code default gpt-4o). Groq is optional: set LLM_PROVIDER=groq + GROQ_API_KEY.
       - key: LLM_PROVIDER
         value: openai
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-4-live
+      - key: GEMINI_VOICE
+        value: Charon
+      - key: VOICE_ENGINE
+        value: classic
