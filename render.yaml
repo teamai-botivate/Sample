@@ -16,10 +16,8 @@ services:
         sync: false
       - key: ELEVENLABS_VOICE_ID
         sync: false
-      # Chat model on Groq (GPT-OSS). The key is entered in the Render dashboard (never in git).
-      - key: GROQ_API_KEY
-        sync: false
+      # Chat model on OpenAI (gpt-4o, fallback gpt-4o-mini). Groq is optional: set LLM_PROVIDER=groq + GROQ_API_KEY.
       - key: LLM_PROVIDER
-        value: groq
-      - key: GROQ_MODEL
-        value: openai/gpt-oss-120b
+        value: openai
+      - key: OPENAI_MODEL
+        value: gpt-4o
