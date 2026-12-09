@@ -366,3 +366,12 @@ docker compose up --build
 - Files: `app/agent.py`, `CLAUDE.md`.
 - Why: Transcript showed the data-level "no kal" fix working (0 ready / 1 need attention, asked kab tak) but the agent still *spoke* "kal", mis-said 12 Dec was free, misread चालान→chalana, and got stuck when the user said "दूसरे दिन".
 - Verified: `python -m compileall app` OK; `_is_assent_or_next` (9 cases: dusre din/usi din/haan/next free True; नहीं/no/date/question False). In-memory seeded DB: parso (11 Dec) blocked → next_free + suggestion 14 Dec → user "दूसरे दिन लगा दे" → draft prepared due **Mon, 14 Dec**, suggestion cleared; 12 Dec blocked (holiday/leave) → next_free 14; date_note empty when date present or a draft is pending. (Live model wording not testable locally — `httpx` still missing; stubbed for tool/helper checks.)
+
+### 2026-12-09 — Devanagari "हाँ" assent + no premature date claim (loop fix) (branch `Prabhat`)
+- What (from a real transcript: agent said "11 Dec ke liye daal deta hu" then "11 leave hai"; after user said "हाँ/हां" it kept asking for the date again and again):
+  - `_NEXT_OR_YES` now also matches Devanagari assent: **हाँ, हां, ठीक, ठिक, कर दो, कर दीजिए, लगा दो, रख दो, दे दो** (plus the earlier दूसरे दिन/usi din/next free/ha̅a̅n/ok). STT Hindi bolne pe Devanagari deta hai, isliye pehle "हाँ" capture nahi hota tha → suggestion (14 Dec) consume nahi hota tha → baar baar date poochhta tha. `_NEG_ASSENT` still rejects नहीं/no.
+  - Prompt 0a: the work-while-you-talk acknowledgement must NOT announce/commit a date before the tool checks availability. If the user gave a day, say "Ji sir, date check karta hu", never "11 December ke liye daal deta hu"; only after the tool result tell blocked/free. (Fixes the "11 Dec daal deta hu" → "11 leave hai" contradiction.)
+  - `run_turn`: `DATE_DISCIPLINE_NOTE` ab suppress hota hai jab `session.suggested_date` set ho (assent turn pe dobara "kab tak?" na poochhe).
+- Files: `app/agent.py`, `CLAUDE.md`.
+- Why: The data/guard was correct (aakhir me approval card due Mon 14 Dec sahi bana), par user "हाँ" bolta raha aur agent date dohrata raha; aur pehle date bole bina-check.
+- Verified: `python -m compileall app` OK; `_is_assent_or_next` 10 cases (हाँ/हां/ठीक True; नहीं/नहीं कर दो/अभी/question False); in-memory seeded DB: parso blocked → suggestion 14 Dec → user "हाँ दे सकते हैं।" → draft prepared due **Mon, 14 Dec**, suggestion cleared. (`httpx` stub se helpers/execute_tool chalaye.)

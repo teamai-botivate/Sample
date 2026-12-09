@@ -293,7 +293,7 @@ def system_prompt(conn: sqlite3.Connection) -> str:
         "Never read out emails, ids or long details unless asked: they are already on the screen (the Employees page opens by itself). For a group of people name at most 3 and say how many more ('Accounts me 7 log hain sir, Roshan, Amit, Meena aur 4 aur, list screen pe hai'). Keep answers under about 30 words unless the user asks for details.\n"
         "RULES:\n"
         "0. You may NEVER answer a question about people, departments or tasks from memory: use find_employee, list_employees, employee_details or list_tasks, and say what they returned. 'Who is in Accounts?' -> list_employees(Accounts). 'Tell me about Roshan' -> find_employee, then employee_details. Pass names to tools in English letters (write Hindi names in Roman: रोशन -> Roshan, अकाउंट्स -> Accounts).\n"
-        "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ka GST kaam dekh leta hu.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
+        "0a. WORK WHILE YOU TALK: when a request needs tools, FIRST write one short natural acknowledgement that mirrors what the user asked and what you are doing, like a person would ('Ji sir, Accounts ki list dekhta hu.', 'Achha, Roshan Kumar ka GST kaam dekh leta hu.', 'Haan sir, Sunil ke pending tasks nikalta hu.'), then call the tools in the same step. It is spoken at once while you work. It must be specific to the request and different every time; never generic filler like 'ek second', 'ruko', 'one moment', 'let me check'. When the request is to assign a task, do NOT announce or commit to any date in this acknowledgement: if the user gave a day, say you are checking it ('Ji sir, date check karta hu'), NEVER '11 December ke liye daal deta hu' or 'kal ke liye le raha hu'. The tool tells you afterwards whether the day is free or blocked; only then tell the user. After the tools, give the real answer in a new message without repeating the acknowledgement. For a simple chat message (hello, thanks) just answer, no tools.\n"
         "0b. Assign tasks ONLY with prepare_tasks (it fills the form for the user to watch). Never recap a task or ask 'confirm' unless prepare_tasks returned ok in this same turn.\n"
         "1. Never guess an employee: call find_employee. If it says ambiguous, ask which one (read the names with their department). If not_found, say so and ask again.\n"
         "2. A due date is needed only when the user actually said one. If the user did NOT give a day, do NOT put a due_date and do NOT assume 'kal' or tomorrow: call prepare_tasks WITHOUT a date, then ask one short 'kab tak?'. Never invent a date. If the date is blocked (leave, holiday, weekly off, past) say why and offer the next free date from the tool.\n"
@@ -570,6 +570,7 @@ def _has_date_words(text: str) -> bool:
 _NEXT_OR_YES = re.compile(
     r"(दूसरे\s*दिन|दूसरे|doosre\s*din|dusre\s*din|अगले\s*दिन|agle\s*din|next\s*day|another\s*day|"
     r"usi\s*din|us\s*din|usee\s*din|same\s*day|wohi\s*din|wahi\s*din|next\s*free|"
+    r"हाँ|हां|ठीक|ठिक|कर\s*दो|कर\s*दीजिए|कर\s*दीजिये|लगा\s*दो|लगा\s*दीजिए|रख\s*दो|रख\s*दीजिए|दे\s*दो|दे\s*दीजिए|"
     r"\bhaan\b|\bhan\b|\byes\b|\byeah\b|\bok\b|okay|\btheek\b|\bthik\b|theek\s*hai|thik\s*hai)", re.I)
 _NEG_ASSENT = re.compile(r"(नहीं|नही|\bnahi\b|\bnahin\b|\bno\b|\bnope\b)", re.I)
 
@@ -1058,7 +1059,7 @@ async def run_turn(conn: sqlite3.Connection, session: Session, user_text: str, e
     text = (user_text or "").strip()[:MAX_USER_CHARS]
     if not text:
         return
-    date_note = "" if (_has_date_words(text) or session.pending) else DATE_DISCIPLINE_NOTE
+    date_note = "" if (_has_date_words(text) or session.pending or session.suggested_date) else DATE_DISCIPLINE_NOTE
     session.turn += 1
     session.messages.append({"role": "user", "content": text})
     session.messages = _trim(session.messages)
