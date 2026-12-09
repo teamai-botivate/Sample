@@ -340,3 +340,10 @@ docker compose up --build
 - Why: Sir ko "karkar" + high/low pitch sunaai de raha tha, jabki Sarvam keys 200 de rahi thi. Root cause: reply bahut chhote clips me toot rahi thi (comma-split) aur Sarvam Roman Hinglish padh raha tha — API/format problem nahi (verified full=WAV 24k, stream=MP3 44.1k, live endpoints 200).
 - Verified: `python -m compileall app` OK; `node --check static/app.js` OK; SentenceStream unit-check (comma not split, short merged, flush OK); Sarvam `/transliterate` proper Devanagari deta hai ("GST chalan nikalta hu" -> जीएसटी चालान निकलता हु).
 - Tradeoff: pehle words first *sentence* pe start hote hain (first comma pe nahi) aur transliteration ek chhota extra round-trip jodta hai; multi-sentence replies me 2+ clips rehte hain. Pure-English replies odd lagein to `TTS_TRANSLITERATE=0`.
+
+### 2026-12-09 — Disable the browser/OS voice fallback (female/English voice) (branch `Prabhat`)
+- What: Removed the `speechSynthesis` (OS/browser) fallback from `static/app.js`. The agent now uses **only** the server Sarvam voice. If server TTS fails, the line stays silent (never the OS voice). Also call `unlockAudio()` on the typed-message submit so a typed turn can still start audio (previously the autoplay-blocked `play()` rejection was what fell back to the browser's female voice). Removed the now-dead `browserSpeak()` + its `speechSynthesis.cancel()`.
+- Files: `static/app.js`, `CLAUDE.md`.
+- Why: Sir still sometimes heard a female "robot" voice that read the Roman Hinglish as English ("chalan"/"chalana", high/low pitch). That was the OS `speechSynthesis` fallback, not Sarvam; the live deploy was already on `89089ac` with Devanagari transliteration. Turning it off makes the voice consistent (Sarvam only).
+- Verified: `node --check static/app.js` OK; no `browserSpeak`/`speechSynthesis.speak` references remain.
+- Note: if the server voice is ever briefly unavailable the line is silent instead of the wrong voice. Hard-refresh (Ctrl+Shift+R) needed to clear the cached old `app.js`.

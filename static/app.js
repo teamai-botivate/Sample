@@ -513,7 +513,7 @@
     } catch (e) { if (e.name !== "AbortError" && !stale()) bubble("err", "Connection problem. Please try again."); }
     finally { clearTimeout(progressTimer); if (!stale()) { busy = false; refreshOrb(); } }
   }
-  $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); handleUtterance($("agentText").value); });
+  $("agentForm").addEventListener("submit", (e) => { e.preventDefault(); unlockAudio(); handleUtterance($("agentText").value); });
 
   // ── speaking: every line is queued in order, its audio starts downloading at once; the agent can talk while it works ──
   let audio = null, audioDone = null, speakEpoch = 0, speechPending = 0, speechChain = Promise.resolve();
@@ -546,10 +546,10 @@
         if (stream) {
           if (await playStream(stream)) return;
           const blob = await fetchClip(text); // the stream failed before any sound: make the whole clip instead
-          if (ep === speakEpoch) await (blob ? playBlob(blob, text) : browserSpeak(text));
+          if (ep === speakEpoch && blob) await playBlob(blob, text); // no browser voice fallback: the Sarvam voice only
           return;
         }
-        const blob = await clip; if (ep !== speakEpoch) return; await (blob ? playBlob(blob, text) : browserSpeak(text));
+        const blob = await clip; if (ep !== speakEpoch || !blob) return; await playBlob(blob, text);
       })
       .catch(() => {})
       .finally(() => { speechPending--; if (!speechPending) { speaking = false; spokeAt = Date.now(); refreshOrb(); } });
@@ -586,7 +586,7 @@
       player.onloadedmetadata = () => planEndFade(player);
       player.src = url;
       fadeIn(player);
-      player.play().catch(() => { resetVol(); URL.revokeObjectURL(url); browserSpeak(text || "").then(res); });
+      player.play().catch(() => { resetVol(); URL.revokeObjectURL(url); res(); }); // silent on failure, never the OS voice
     });
   }
   function playStream(url) { // true = it played (or was stopped), false = it failed before any sound
@@ -601,8 +601,9 @@
       player.play().catch(() => { resetVol(); res(false); });
     });
   }
-  function browserSpeak(t) { return new Promise((res) => { if (!window.speechSynthesis) return res(); const u = new SpeechSynthesisUtterance(t); u.lang = /[ऀ-ॿ]/.test(t) ? "hi-IN" : "en-IN"; const mv = speechSynthesis.getVoices().find((v) => /^(hi|en-IN)/i.test(v.lang) && /(male|hemant|ravi|prabhat|rishi)/i.test(v.name) && !/female/i.test(v.name)); if (mv) u.voice = mv; u.onend = u.onerror = res; speechSynthesis.speak(u); }); }
-  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); try { player.removeAttribute("src"); player.load(); } catch {} resetVol(); window.speechSynthesis?.cancel(); refreshOrb(); }
+  // The browser/OS (speechSynthesis) fallback was removed on purpose: it often picked a female English voice that read the
+  // Roman Hinglish as English ("chalan"/"chalana", high/low pitch). Now only the server Sarvam voice is ever used.
+  function interrupt() { speakEpoch++; speaking = false; spokeAt = Date.now(); audio?.pause(); audioDone?.(); try { player.removeAttribute("src"); player.load(); } catch {} resetVol(); refreshOrb(); }
 
   // ── live listening (AssemblyAI, direct from the browser with a short-lived token) ──
   let ws = null, ctx = null, stream = null, node = null, pending = "", timer = null;
