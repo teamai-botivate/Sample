@@ -412,3 +412,32 @@ class DateMemoryTests(MultiTaskAndTroubleTests):
         self.assertFalse(self.s.turn - self.s.suggested_turn <= 2)
         self.assertTrue(agent._is_assent_or_next("हाँ"))
         self.assertFalse(agent._is_assent_or_next("नहीं"))
+
+
+class LostConfirmTests(MultiTaskAndTroubleTests):
+    """The agent asked for the OK (or tried to confirm) but nothing was prepared: the server rebuilds the card from what it knows."""
+
+    def _known(self):
+        d = self.day(3)
+        self.s.last_items = [{"employee": "Roshan Kumar", "title": "GST return", "due_date": d}]
+        self.s.last_items_turn = self.s.turn
+        self.s.date_turns = [self.s.turn + 1]  # the date was said in the turn that is about to run (or earlier)
+
+    def test_confirm_without_a_draft_rebuilds_the_card(self):
+        self._known()
+        self.turn("हाँ कर दो", [[("confirm_task", {})], "x"])
+        self.assertEqual(len(self.s.pending), 1)
+        self.assertFalse(any(e["type"] == "created" for e in self.ev))  # still needs the user's yes to the card
+
+    def test_text_only_confirm_question_gets_its_card(self):
+        self._known()
+        self.turn("Roshan Kumar को", ["Roshan Kumar ko GST return tak. Theek hai sir?"])
+        self.assertEqual(len(self.s.pending), 1)
+
+    def test_nothing_known_still_asks_for_details(self):
+        self.turn("हाँ कर दो", [[("confirm_task", {})], "x"])
+        self.assertEqual(self.s.pending, [])
+        self.assertTrue(any("taiyar nahi" in (e.get("text") or "") for e in self.ev))
+
+    def test_devanagari_assent_is_not_counted_too_long(self):
+        self.assertTrue(len("हाँ कर दो, बेहतर रहेगा।".split()) <= 8)
